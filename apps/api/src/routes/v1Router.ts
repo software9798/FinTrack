@@ -1,0 +1,620 @@
+import { Router } from 'express';
+import { checkDatabaseHealth } from '../config/database';
+import * as authWorkspaceCtrl from '../controllers/authWorkspaceController';
+import * as businessCtrl from '../controllers/businessController';
+import * as financeCtrl from '../controllers/financeController';
+import {
+  requireAuth,
+  requireBusinessWorkspace,
+  requirePersonalWorkspace,
+  requireWorkspaceAccess,
+} from '../middleware/authMiddleware';
+import {
+  authRateLimiter,
+  invitationRateLimiter,
+  passwordRecoveryRateLimiter,
+} from '../middleware/rateLimitMiddleware';
+import { asyncHandler, validateBody, validateQuery } from '../middleware/validateRequest';
+import { sendSuccess } from '../utils/apiResponse';
+import {
+  acceptInvitationSchema,
+  attachmentInputSchema,
+  changeMemberRoleSchema,
+  changePasswordSchema,
+  contributeGoalApiSchema,
+  createAccountApiSchema,
+  createAssetApiSchema,
+  createBillApiSchema,
+  createBudgetApiSchema,
+  createBusinessApiSchema,
+  createCategoryApiSchema,
+  createCustomerApiSchema,
+  createGoalApiSchema,
+  createInvoiceApiSchema,
+  createLiabilityApiSchema,
+  createPaymentApiSchema,
+  createProductApiSchema,
+  createTransactionApiSchema,
+  createTransferApiSchema,
+  createVendorApiSchema,
+  createWorkspaceApiSchema,
+  dateRangeQuerySchema,
+  forgotPasswordSchema,
+  inviteMemberSchema,
+  listTransactionsQuerySchema,
+  loginApiSchema,
+  payBillApiSchema,
+  registerApiSchema,
+  resetPasswordSchema,
+  switchWorkspaceSchema,
+  updateAccountApiSchema,
+  updateAssetApiSchema,
+  updateBillApiSchema,
+  updateBudgetApiSchema,
+  updateBusinessApiSchema,
+  updateGoalApiSchema,
+  updateLiabilityApiSchema,
+  updateProfileSchema,
+  updateTransactionApiSchema,
+  verifyEmailSchema,
+} from '../validators/apiValidators';
+
+const ADMIN_WRITE_ROLES = ['OWNER', 'ADMIN'] as const;
+const ACCOUNTING_WRITE_ROLES = ['OWNER', 'ADMIN', 'ACCOUNTANT'] as const;
+
+export const v1Router = Router();
+
+/* ============================================================================
+ * HEALTH & SCHEMA METADATA
+ * ========================================================================== */
+v1Router.get(
+  '/health',
+  asyncHandler(async (_req, res) => {
+    const db = await checkDatabaseHealth();
+    sendSuccess(res, {
+      service: 'fintrack-api',
+      version: 'v1',
+      status: 'ok',
+      database: db,
+      auth: {
+        passwordHashing: 'argon2id',
+        sessionTransport: 'httpOnly-cookie+bearer',
+        rbacRoles: ['OWNER', 'ADMIN', 'ACCOUNTANT', 'EMPLOYEE'],
+      },
+      modules: [
+        '/auth',
+        '/users',
+        '/workspaces',
+        '/accounts',
+        '/transactions',
+        '/budgets',
+        '/goals',
+        '/assets',
+        '/liabilities',
+        '/businesses',
+        '/customers',
+        '/vendors',
+        '/products',
+        '/invoices',
+        '/payments',
+        '/bills',
+        '/analytics',
+        '/reports',
+        '/notifications',
+      ],
+    });
+  })
+);
+
+/* ============================================================================
+ * 1. /auth (Argon2id + Secure HTTP-Only Session Cookies + Rate Limiting)
+ * ========================================================================== */
+const authRouter = Router();
+authRouter.post(
+  '/register',
+  authRateLimiter,
+  validateBody(registerApiSchema),
+  asyncHandler(authWorkspaceCtrl.register)
+);
+authRouter.post(
+  '/login',
+  authRateLimiter,
+  validateBody(loginApiSchema),
+  asyncHandler(authWorkspaceCtrl.login)
+);
+authRouter.post('/logout', requireAuth, asyncHandler(authWorkspaceCtrl.logout));
+authRouter.post(
+  '/forgot-password',
+  passwordRecoveryRateLimiter,
+  validateBody(forgotPasswordSchema),
+  asyncHandler(authWorkspaceCtrl.forgotPassword)
+);
+authRouter.post(
+  '/reset-password',
+  passwordRecoveryRateLimiter,
+  validateBody(resetPasswordSchema),
+  asyncHandler(authWorkspaceCtrl.resetPassword)
+);
+authRouter.post(
+  '/verify-email',
+  passwordRecoveryRateLimiter,
+  validateBody(verifyEmailSchema),
+  asyncHandler(authWorkspaceCtrl.verifyEmail)
+);
+authRouter.post(
+  '/resend-verification',
+  requireAuth,
+  passwordRecoveryRateLimiter,
+  asyncHandler(authWorkspaceCtrl.resendVerification)
+);
+authRouter.post(
+  '/change-password',
+  requireAuth,
+  passwordRecoveryRateLimiter,
+  validateBody(changePasswordSchema),
+  asyncHandler(authWorkspaceCtrl.changePassword)
+);
+authRouter.get('/sessions', requireAuth, asyncHandler(authWorkspaceCtrl.listSessions));
+authRouter.delete(
+  '/sessions/:sessionId',
+  requireAuth,
+  asyncHandler(authWorkspaceCtrl.revokeSession)
+);
+authRouter.post(
+  '/sessions/revoke-others',
+  requireAuth,
+  asyncHandler(authWorkspaceCtrl.revokeOtherSessions)
+);
+authRouter.get('/me', requireAuth, asyncHandler(authWorkspaceCtrl.me));
+v1Router.use('/auth', authRouter);
+
+/* ============================================================================
+ * 2. /users
+ * ========================================================================== */
+const usersRouter = Router();
+usersRouter.use(requireAuth);
+usersRouter.get('/me', asyncHandler(authWorkspaceCtrl.getProfile));
+usersRouter.patch('/me', validateBody(updateProfileSchema), asyncHandler(authWorkspaceCtrl.updateProfile));
+v1Router.use('/users', usersRouter);
+
+/* ============================================================================
+ * 3. /workspaces (Personal + Multi-Business Switching, Invitations & RBAC)
+ * ========================================================================== */
+const workspacesRouter = Router();
+workspacesRouter.use(requireAuth);
+workspacesRouter.get('/', asyncHandler(authWorkspaceCtrl.listWorkspaces));
+workspacesRouter.post(
+  '/',
+  validateBody(createWorkspaceApiSchema),
+  asyncHandler(authWorkspaceCtrl.createWorkspace)
+);
+workspacesRouter.post(
+  '/switch',
+  validateBody(switchWorkspaceSchema),
+  asyncHandler(authWorkspaceCtrl.switchWorkspace)
+);
+workspacesRouter.post(
+  '/invitations/accept',
+  invitationRateLimiter,
+  validateBody(acceptInvitationSchema),
+  asyncHandler(authWorkspaceCtrl.acceptInvitation)
+);
+workspacesRouter.get(
+  '/:workspaceId/members',
+  requireWorkspaceAccess(),
+  asyncHandler(authWorkspaceCtrl.listWorkspaceMembers)
+);
+workspacesRouter.patch(
+  '/:workspaceId/members/:memberId/role',
+  requireWorkspaceAccess([...ADMIN_WRITE_ROLES]),
+  requireBusinessWorkspace,
+  validateBody(changeMemberRoleSchema),
+  asyncHandler(authWorkspaceCtrl.changeMemberRole)
+);
+workspacesRouter.delete(
+  '/:workspaceId/members/:memberId',
+  requireWorkspaceAccess([...ADMIN_WRITE_ROLES]),
+  requireBusinessWorkspace,
+  asyncHandler(authWorkspaceCtrl.removeMember)
+);
+workspacesRouter.get(
+  '/:workspaceId/invitations',
+  requireWorkspaceAccess([...ADMIN_WRITE_ROLES]),
+  requireBusinessWorkspace,
+  asyncHandler(authWorkspaceCtrl.listWorkspaceInvitations)
+);
+workspacesRouter.post(
+  '/:workspaceId/invitations',
+  invitationRateLimiter,
+  requireWorkspaceAccess([...ADMIN_WRITE_ROLES]),
+  requireBusinessWorkspace,
+  validateBody(inviteMemberSchema),
+  asyncHandler(authWorkspaceCtrl.inviteMember)
+);
+workspacesRouter.post(
+  '/:workspaceId/invitations/:invitationId/revoke',
+  requireWorkspaceAccess([...ADMIN_WRITE_ROLES]),
+  requireBusinessWorkspace,
+  asyncHandler(authWorkspaceCtrl.revokeInvitation)
+);
+v1Router.use('/workspaces', workspacesRouter);
+
+/* ============================================================================
+ * 3B. /personal (Authenticated user's Personal Finance workspace ONLY)
+ * ========================================================================== */
+const personalRouter = Router();
+personalRouter.use(requireAuth, requireWorkspaceAccess(), requirePersonalWorkspace);
+personalRouter.get('/dashboard', asyncHandler(financeCtrl.getPersonalDashboard));
+v1Router.use('/personal', personalRouter);
+
+/* ============================================================================
+ * 3C. /categories (Workspace-scoped custom + system categories)
+ * ========================================================================== */
+const categoriesRouter = Router();
+categoriesRouter.use(requireAuth, requireWorkspaceAccess());
+categoriesRouter.get('/', asyncHandler(financeCtrl.listCategories));
+categoriesRouter.post(
+  '/',
+  requireWorkspaceAccess([...ACCOUNTING_WRITE_ROLES]),
+  validateBody(createCategoryApiSchema),
+  asyncHandler(financeCtrl.createCategory)
+);
+v1Router.use('/categories', categoriesRouter);
+
+/* ============================================================================
+ * 4. /accounts (Workspace-scoped: bank, cash, savings, credit, investment)
+ * ========================================================================== */
+const accountsRouter = Router();
+accountsRouter.use(requireAuth, requireWorkspaceAccess());
+accountsRouter.get('/', asyncHandler(financeCtrl.listAccounts));
+accountsRouter.post(
+  '/',
+  requireWorkspaceAccess([...ADMIN_WRITE_ROLES]),
+  validateBody(createAccountApiSchema),
+  asyncHandler(financeCtrl.createAccount)
+);
+accountsRouter.patch(
+  '/:id',
+  requireWorkspaceAccess([...ADMIN_WRITE_ROLES]),
+  validateBody(updateAccountApiSchema),
+  asyncHandler(financeCtrl.updateAccount)
+);
+accountsRouter.post(
+  '/:id/archive',
+  requireWorkspaceAccess([...ADMIN_WRITE_ROLES]),
+  asyncHandler(financeCtrl.archiveAccount)
+);
+accountsRouter.get('/:id/transactions', asyncHandler(financeCtrl.getAccountTransactions));
+v1Router.use('/accounts', accountsRouter);
+
+/* ============================================================================
+ * 5. /transactions (Income, Expense, Edit, Archive, Internal Transfers, Receipts)
+ * ========================================================================== */
+const transactionsRouter = Router();
+transactionsRouter.use(requireAuth, requireWorkspaceAccess());
+transactionsRouter.get(
+  '/',
+  validateQuery(listTransactionsQuerySchema),
+  asyncHandler(financeCtrl.listTransactions)
+);
+transactionsRouter.post(
+  '/',
+  requireWorkspaceAccess([...ACCOUNTING_WRITE_ROLES]),
+  validateBody(createTransactionApiSchema),
+  asyncHandler(financeCtrl.createTransaction)
+);
+transactionsRouter.patch(
+  '/:id',
+  requireWorkspaceAccess([...ACCOUNTING_WRITE_ROLES]),
+  validateBody(updateTransactionApiSchema),
+  asyncHandler(financeCtrl.updateTransaction)
+);
+transactionsRouter.post(
+  '/transfers',
+  requireWorkspaceAccess([...ADMIN_WRITE_ROLES]),
+  validateBody(createTransferApiSchema),
+  asyncHandler(financeCtrl.createTransfer)
+);
+transactionsRouter.post(
+  '/:id/attachments',
+  requireWorkspaceAccess([...ACCOUNTING_WRITE_ROLES]),
+  validateBody(attachmentInputSchema),
+  asyncHandler(financeCtrl.addAttachment)
+);
+transactionsRouter.post(
+  '/:id/archive',
+  requireWorkspaceAccess([...ADMIN_WRITE_ROLES]),
+  asyncHandler(financeCtrl.voidTransaction)
+);
+transactionsRouter.delete(
+  '/:id',
+  requireWorkspaceAccess([...ADMIN_WRITE_ROLES]),
+  asyncHandler(financeCtrl.voidTransaction)
+);
+v1Router.use('/transactions', transactionsRouter);
+
+/* ============================================================================
+ * 6. /budgets
+ * ========================================================================== */
+const budgetsRouter = Router();
+budgetsRouter.use(requireAuth, requireWorkspaceAccess());
+budgetsRouter.get('/', asyncHandler(financeCtrl.listBudgets));
+budgetsRouter.post(
+  '/',
+  requireWorkspaceAccess([...ADMIN_WRITE_ROLES]),
+  validateBody(createBudgetApiSchema),
+  asyncHandler(financeCtrl.createBudget)
+);
+budgetsRouter.patch(
+  '/:id',
+  requireWorkspaceAccess([...ADMIN_WRITE_ROLES]),
+  validateBody(updateBudgetApiSchema),
+  asyncHandler(financeCtrl.updateBudget)
+);
+budgetsRouter.delete(
+  '/:id',
+  requireWorkspaceAccess([...ADMIN_WRITE_ROLES]),
+  asyncHandler(financeCtrl.deleteBudget)
+);
+v1Router.use('/budgets', budgetsRouter);
+
+/* ============================================================================
+ * 7. /goals
+ * ========================================================================== */
+const goalsRouter = Router();
+goalsRouter.use(requireAuth, requireWorkspaceAccess());
+goalsRouter.get('/', asyncHandler(financeCtrl.listGoals));
+goalsRouter.post(
+  '/',
+  requireWorkspaceAccess([...ADMIN_WRITE_ROLES]),
+  validateBody(createGoalApiSchema),
+  asyncHandler(financeCtrl.createGoal)
+);
+goalsRouter.patch(
+  '/:id',
+  requireWorkspaceAccess([...ADMIN_WRITE_ROLES]),
+  validateBody(updateGoalApiSchema),
+  asyncHandler(financeCtrl.updateGoal)
+);
+goalsRouter.post(
+  '/:id/contribute',
+  requireWorkspaceAccess([...ADMIN_WRITE_ROLES]),
+  validateBody(contributeGoalApiSchema),
+  asyncHandler(financeCtrl.contributeGoal)
+);
+goalsRouter.post(
+  '/:id/complete',
+  requireWorkspaceAccess([...ADMIN_WRITE_ROLES]),
+  asyncHandler(financeCtrl.completeGoal)
+);
+goalsRouter.post(
+  '/:id/archive',
+  requireWorkspaceAccess([...ADMIN_WRITE_ROLES]),
+  asyncHandler(financeCtrl.archiveGoal)
+);
+v1Router.use('/goals', goalsRouter);
+
+/* ============================================================================
+ * 8. /assets
+ * ========================================================================== */
+const assetsRouter = Router();
+assetsRouter.use(requireAuth, requireWorkspaceAccess());
+assetsRouter.get('/', asyncHandler(financeCtrl.listAssets));
+assetsRouter.get('/net-worth', asyncHandler(financeCtrl.getNetWorth));
+assetsRouter.post(
+  '/',
+  requireWorkspaceAccess([...ADMIN_WRITE_ROLES]),
+  validateBody(createAssetApiSchema),
+  asyncHandler(financeCtrl.createAsset)
+);
+assetsRouter.patch(
+  '/:id',
+  requireWorkspaceAccess([...ADMIN_WRITE_ROLES]),
+  validateBody(updateAssetApiSchema),
+  asyncHandler(financeCtrl.updateAsset)
+);
+assetsRouter.delete(
+  '/:id',
+  requireWorkspaceAccess([...ADMIN_WRITE_ROLES]),
+  asyncHandler(financeCtrl.deleteAsset)
+);
+v1Router.use('/assets', assetsRouter);
+
+/* ============================================================================
+ * 9. /liabilities
+ * ========================================================================== */
+const liabilitiesRouter = Router();
+liabilitiesRouter.use(requireAuth, requireWorkspaceAccess());
+liabilitiesRouter.get('/', asyncHandler(financeCtrl.listLiabilities));
+liabilitiesRouter.post(
+  '/',
+  requireWorkspaceAccess([...ADMIN_WRITE_ROLES]),
+  validateBody(createLiabilityApiSchema),
+  asyncHandler(financeCtrl.createLiability)
+);
+liabilitiesRouter.patch(
+  '/:id',
+  requireWorkspaceAccess([...ADMIN_WRITE_ROLES]),
+  validateBody(updateLiabilityApiSchema),
+  asyncHandler(financeCtrl.updateLiability)
+);
+liabilitiesRouter.delete(
+  '/:id',
+  requireWorkspaceAccess([...ADMIN_WRITE_ROLES]),
+  asyncHandler(financeCtrl.deleteLiability)
+);
+v1Router.use('/liabilities', liabilitiesRouter);
+
+/* ============================================================================
+ * 10. /businesses (Each business has its own isolated workspace)
+ * ========================================================================== */
+const businessesRouter = Router();
+businessesRouter.use(requireAuth);
+businessesRouter.get('/', asyncHandler(authWorkspaceCtrl.listBusinesses));
+businessesRouter.post(
+  '/',
+  validateBody(createBusinessApiSchema),
+  asyncHandler(authWorkspaceCtrl.createBusiness)
+);
+businessesRouter.patch(
+  '/current',
+  requireWorkspaceAccess([...ADMIN_WRITE_ROLES]),
+  requireBusinessWorkspace,
+  validateBody(updateBusinessApiSchema),
+  asyncHandler(authWorkspaceCtrl.updateBusiness)
+);
+businessesRouter.patch(
+  '/:workspaceId',
+  requireWorkspaceAccess([...ADMIN_WRITE_ROLES]),
+  requireBusinessWorkspace,
+  validateBody(updateBusinessApiSchema),
+  asyncHandler(authWorkspaceCtrl.updateBusiness)
+);
+businessesRouter.post(
+  '/:workspaceId/archive',
+  requireWorkspaceAccess(['OWNER']),
+  requireBusinessWorkspace,
+  asyncHandler(authWorkspaceCtrl.archiveBusiness)
+);
+v1Router.use('/businesses', businessesRouter);
+
+/* ============================================================================
+ * 11. /customers (Business Workspace only)
+ * ========================================================================== */
+const customersRouter = Router();
+customersRouter.use(requireAuth, requireWorkspaceAccess(), requireBusinessWorkspace);
+customersRouter.get('/', asyncHandler(businessCtrl.listCustomers));
+customersRouter.post(
+  '/',
+  requireWorkspaceAccess([...ACCOUNTING_WRITE_ROLES]),
+  validateBody(createCustomerApiSchema),
+  asyncHandler(businessCtrl.createCustomer)
+);
+v1Router.use('/customers', customersRouter);
+
+/* ============================================================================
+ * 12. /vendors (Business Workspace only)
+ * ========================================================================== */
+const vendorsRouter = Router();
+vendorsRouter.use(requireAuth, requireWorkspaceAccess(), requireBusinessWorkspace);
+vendorsRouter.get('/', asyncHandler(businessCtrl.listVendors));
+vendorsRouter.post(
+  '/',
+  requireWorkspaceAccess([...ACCOUNTING_WRITE_ROLES]),
+  validateBody(createVendorApiSchema),
+  asyncHandler(businessCtrl.createVendor)
+);
+v1Router.use('/vendors', vendorsRouter);
+
+/* ============================================================================
+ * 13. /products (Business Workspace only)
+ * ========================================================================== */
+const productsRouter = Router();
+productsRouter.use(requireAuth, requireWorkspaceAccess(), requireBusinessWorkspace);
+productsRouter.get('/', asyncHandler(businessCtrl.listProducts));
+productsRouter.post(
+  '/',
+  requireWorkspaceAccess([...ADMIN_WRITE_ROLES]),
+  validateBody(createProductApiSchema),
+  asyncHandler(businessCtrl.createProduct)
+);
+v1Router.use('/products', productsRouter);
+
+/* ============================================================================
+ * 14. /invoices (Business Workspace only)
+ * ========================================================================== */
+const invoicesRouter = Router();
+invoicesRouter.use(requireAuth, requireWorkspaceAccess(), requireBusinessWorkspace);
+invoicesRouter.get('/', asyncHandler(businessCtrl.listInvoices));
+invoicesRouter.post(
+  '/',
+  requireWorkspaceAccess([...ACCOUNTING_WRITE_ROLES]),
+  validateBody(createInvoiceApiSchema),
+  asyncHandler(businessCtrl.createInvoice)
+);
+v1Router.use('/invoices', invoicesRouter);
+
+/* ============================================================================
+ * 15. /payments
+ * ========================================================================== */
+const paymentsRouter = Router();
+paymentsRouter.use(requireAuth, requireWorkspaceAccess());
+paymentsRouter.get('/', asyncHandler(businessCtrl.listPayments));
+paymentsRouter.post(
+  '/',
+  requireWorkspaceAccess([...ACCOUNTING_WRITE_ROLES]),
+  validateBody(createPaymentApiSchema),
+  asyncHandler(businessCtrl.createPayment)
+);
+v1Router.use('/payments', paymentsRouter);
+
+/* ============================================================================
+ * 16. /bills
+ * ========================================================================== */
+const billsRouter = Router();
+billsRouter.use(requireAuth, requireWorkspaceAccess());
+billsRouter.get('/', asyncHandler(financeCtrl.listBills));
+billsRouter.post(
+  '/',
+  requireWorkspaceAccess([...ACCOUNTING_WRITE_ROLES]),
+  validateBody(createBillApiSchema),
+  asyncHandler(financeCtrl.createBill)
+);
+billsRouter.patch(
+  '/:id',
+  requireWorkspaceAccess([...ACCOUNTING_WRITE_ROLES]),
+  validateBody(updateBillApiSchema),
+  asyncHandler(financeCtrl.updateBill)
+);
+billsRouter.delete(
+  '/:id',
+  requireWorkspaceAccess([...ADMIN_WRITE_ROLES]),
+  asyncHandler(financeCtrl.deleteBill)
+);
+billsRouter.post(
+  '/:id/pay',
+  requireWorkspaceAccess([...ADMIN_WRITE_ROLES]),
+  validateBody(payBillApiSchema),
+  asyncHandler(financeCtrl.payBill)
+);
+v1Router.use('/bills', billsRouter);
+
+/* ============================================================================
+ * 17. /analytics
+ * ========================================================================== */
+const analyticsRouter = Router();
+analyticsRouter.use(requireAuth, requireWorkspaceAccess());
+analyticsRouter.get(
+  '/overview',
+  validateQuery(dateRangeQuerySchema),
+  asyncHandler(businessCtrl.getAnalyticsOverview)
+);
+v1Router.use('/analytics', analyticsRouter);
+
+/* ============================================================================
+ * 18. /reports
+ * ========================================================================== */
+const reportsRouter = Router();
+reportsRouter.use(requireAuth, requireWorkspaceAccess());
+reportsRouter.get(
+  '/profit-loss',
+  validateQuery(dateRangeQuerySchema),
+  asyncHandler(businessCtrl.getProfitLossReport)
+);
+reportsRouter.get(
+  '/tax-gst',
+  requireBusinessWorkspace,
+  validateQuery(dateRangeQuerySchema),
+  asyncHandler(businessCtrl.getTaxGstReport)
+);
+v1Router.use('/reports', reportsRouter);
+
+/* ============================================================================
+ * 19. /notifications
+ * ========================================================================== */
+const notificationsRouter = Router();
+notificationsRouter.use(requireAuth);
+notificationsRouter.get('/', asyncHandler(authWorkspaceCtrl.listNotifications));
+notificationsRouter.patch('/:id/read', asyncHandler(authWorkspaceCtrl.markNotificationRead));
+notificationsRouter.post('/read-all', asyncHandler(authWorkspaceCtrl.markAllNotificationsRead));
+v1Router.use('/notifications', notificationsRouter);

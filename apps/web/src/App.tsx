@@ -1,0 +1,220 @@
+import React from 'react';
+import { Toaster } from 'sonner';
+import { AppShell } from './components/layout/AppShell';
+import { FinanceStoreProvider, useFinanceStore } from './hooks/useFinanceStore';
+import { AccountsPage } from './pages/AccountsPage';
+import { AiAssistantPage } from './pages/AiAssistantPage';
+import { AssetsLiabilitiesPage } from './pages/AssetsLiabilitiesPage';
+import {
+  ForgotPasswordPage,
+  LoginPage,
+  RegisterPage,
+  ResetPasswordPage,
+  VerifyEmailPage,
+} from './pages/AuthPages';
+import { BillsPage } from './pages/BillsPage';
+import { BudgetsPage } from './pages/BudgetsPage';
+import {
+  AnalyticsPage,
+  ContactsDirectoryPage,
+  InvoicesPage,
+} from './pages/BusinessPages';
+import { BusinessDashboardPage } from './pages/BusinessDashboardPage';
+import {
+  BusinessAccountsPage,
+  BusinessAiChatPage,
+  BusinessAnomalyPage,
+  BusinessBillsPage,
+  BusinessBudgetsPage,
+  BusinessCashFlowPage,
+  BusinessContactsPage,
+  BusinessForecastPage,
+  BusinessInsightsPage,
+  BusinessInvoicesPage,
+  BusinessProductsPage,
+  BusinessProfitLossPage,
+  BusinessReportsPage,
+  BusinessRevenueAnalyticsPage,
+  BusinessTaxGstPage,
+  BusinessTransactionsPage,
+  CompanySettingsPage,
+  RolesPermissionsPage,
+  TeamMembersPage,
+} from './pages/BusinessSubPages';
+import { GoalsPage } from './pages/GoalsPage';
+import {
+  AnomalyDetectionPage,
+  CashFlowForecastPage,
+  FinancialHealthPage,
+  FinancialReportsPage,
+} from './pages/InsightsPages';
+import { PersonalDashboardPage } from './pages/PersonalDashboardPage';
+import {
+  HelpSupportPage,
+  NotificationsPage,
+  SecurityAuditPage,
+  SettingsPage,
+} from './pages/SystemPages';
+import { TransactionsPage } from './pages/TransactionsPage';
+
+function FinTrackRouter() {
+  const { route, theme, isAuthenticated } = useFinanceStore();
+
+  const renderPage = () => {
+    switch (route) {
+      case '/dashboard':
+      case '/personal':
+        return <PersonalDashboardPage />;
+      case '/business':
+        return <BusinessDashboardPage />;
+      case '/business/transactions':
+        return <BusinessTransactionsPage />;
+      case '/business/accounts':
+        return <BusinessAccountsPage />;
+      case '/business/contacts':
+        return <BusinessContactsPage />;
+      case '/business/products':
+        return <BusinessProductsPage />;
+      case '/business/invoices':
+        return <BusinessInvoicesPage />;
+      case '/business/bills':
+        return <BusinessBillsPage />;
+      case '/business/budgets':
+        return <BusinessBudgetsPage />;
+      case '/business/profit-loss':
+        return <BusinessProfitLossPage />;
+      case '/business/reports':
+        return <BusinessReportsPage />;
+      case '/business/cash-flow':
+        return <BusinessCashFlowPage />;
+      case '/business/revenue-analytics':
+        return <BusinessRevenueAnalyticsPage />;
+      case '/business/tax-gst':
+        return <BusinessTaxGstPage />;
+      case '/business/ai-assistant':
+        return <BusinessAiChatPage />;
+      case '/business/cash-flow-forecast':
+        return <BusinessForecastPage />;
+      case '/business/anomaly-detection':
+        return <BusinessAnomalyPage />;
+      case '/business/insights':
+        return <BusinessInsightsPage />;
+      case '/business/company-settings':
+        return <CompanySettingsPage />;
+      case '/business/team':
+        return <TeamMembersPage />;
+      case '/business/roles':
+        return <RolesPermissionsPage />;
+      case '/transactions':
+        return <TransactionsPage />;
+      case '/accounts':
+        return <AccountsPage />;
+      case '/budgets':
+        return <BudgetsPage />;
+      case '/goals':
+        return <GoalsPage />;
+      case '/assets-liabilities':
+        return <AssetsLiabilitiesPage />;
+      case '/bills':
+        return <BillsPage />;
+      case '/invoices':
+        return <InvoicesPage />;
+      case '/customers':
+        return <ContactsDirectoryPage role="customer" />;
+      case '/vendors':
+        return <ContactsDirectoryPage role="vendor" />;
+      case '/analytics':
+        return <AnalyticsPage />;
+      case '/ai-assistant':
+        return <AiAssistantPage />;
+      case '/cash-flow':
+        return <CashFlowForecastPage />;
+      case '/anomaly-detection':
+        return <AnomalyDetectionPage />;
+      case '/financial-health':
+        return <FinancialHealthPage />;
+      case '/reports':
+        return <FinancialReportsPage />;
+      case '/notifications':
+        return <NotificationsPage />;
+      case '/security':
+        return <SecurityAuditPage />;
+      case '/settings':
+        return <SettingsPage />;
+      case '/help':
+        return <HelpSupportPage />;
+      default:
+        return <PersonalDashboardPage />;
+    }
+  };
+
+  if (route === '/login') {
+    return (
+      <>
+        <LoginPage />
+        <Toaster position="bottom-right" theme={theme} richColors />
+      </>
+    );
+  }
+
+  if (route === '/register') {
+    return (
+      <>
+        <RegisterPage />
+        <Toaster position="bottom-right" theme={theme} richColors />
+      </>
+    );
+  }
+
+  if (route === '/forgot-password') {
+    return (
+      <>
+        <ForgotPasswordPage />
+        <Toaster position="bottom-right" theme={theme} richColors />
+      </>
+    );
+  }
+
+  if (route === '/reset-password') {
+    return (
+      <>
+        <ResetPasswordPage />
+        <Toaster position="bottom-right" theme={theme} richColors />
+      </>
+    );
+  }
+
+  if (route === '/verify-email') {
+    return (
+      <>
+        <VerifyEmailPage />
+        <Toaster position="bottom-right" theme={theme} richColors />
+      </>
+    );
+  }
+
+  // Protected route guard: require authentication before rendering Personal or Business workspaces
+  if (!isAuthenticated) {
+    return (
+      <>
+        <LoginPage />
+        <Toaster position="bottom-right" theme={theme} richColors />
+      </>
+    );
+  }
+
+  return (
+    <>
+      <AppShell>{renderPage()}</AppShell>
+      <Toaster position="bottom-right" theme={theme} richColors />
+    </>
+  );
+}
+
+export default function FinTrackApp() {
+  return (
+    <FinanceStoreProvider>
+      <FinTrackRouter />
+    </FinanceStoreProvider>
+  );
+}

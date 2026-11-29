@@ -1,0 +1,6 @@
+{
+  "name": "FinTrack",
+  "description": "FinTrack – Personal & Business Finance Management System. Manage. Plan. Grow.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

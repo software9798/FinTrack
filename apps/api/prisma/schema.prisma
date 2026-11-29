@@ -1,0 +1,997 @@
+// FinTrack — Normalized MySQL Relational Schema (fintrack_db)
+// ORM: Prisma (MySQL) | Monetary Precision: DECIMAL(19, 4) | Primary Keys: BIGINT UNSIGNED
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+// ENUMS
+// ============================================================================
+
+enum WorkspaceType {
+  PERSONAL
+  BUSINESS
+}
+
+enum WorkspaceRole {
+  OWNER
+  ADMIN
+  ACCOUNTANT
+  EMPLOYEE
+}
+
+enum AuthTokenPurpose {
+  EMAIL_VERIFICATION
+  PASSWORD_RESET
+}
+
+enum MembershipStatus {
+  ACTIVE
+  SUSPENDED
+  REMOVED
+}
+
+enum InvitationStatus {
+  PENDING
+  ACCEPTED
+  EXPIRED
+  REVOKED
+}
+
+enum AccountType {
+  CASH
+  CHECKING
+  SAVINGS
+  CREDIT_CARD
+  INVESTMENT
+  BUSINESS_CURRENT
+  BUSINESS_RESERVE
+  MERCHANT
+}
+
+enum CategoryKind {
+  INCOME
+  EXPENSE
+  TRANSFER
+}
+
+enum TransactionType {
+  INCOME
+  EXPENSE
+  TRANSFER
+}
+
+enum TransactionStatus {
+  PENDING
+  CLEARED
+  RECONCILED
+  VOID
+}
+
+enum BudgetPeriod {
+  MONTHLY
+  QUARTERLY
+  YEARLY
+}
+
+enum GoalStatus {
+  ACTIVE
+  COMPLETED
+  PAUSED
+  ARCHIVED
+}
+
+enum AssetType {
+  REAL_ESTATE
+  INVESTMENT
+  VEHICLE
+  CASH_EQUIVALENT
+  EQUIPMENT
+  OTHER
+}
+
+enum LiabilityType {
+  MORTGAGE
+  LOAN
+  CREDIT_LINE
+  TAX_PAYABLE
+  OTHER
+}
+
+enum BillRecurrence {
+  ONCE
+  MONTHLY
+  QUARTERLY
+  YEARLY
+}
+
+enum BillStatus {
+  UPCOMING
+  DUE_SOON
+  OVERDUE
+  PAID
+  CANCELLED
+}
+
+enum ProductItemType {
+  PRODUCT
+  SERVICE
+  SUBSCRIPTION
+}
+
+enum InvoiceStatus {
+  DRAFT
+  SENT
+  PARTIALLY_PAID
+  PAID
+  OVERDUE
+  VOID
+}
+
+enum PaymentDirection {
+  INBOUND
+  OUTBOUND
+}
+
+enum PaymentMethod {
+  BANK_TRANSFER
+  UPI
+  CARD
+  CASH
+  CHEQUE
+  GATEWAY
+}
+
+enum PaymentStatus {
+  PENDING
+  COMPLETED
+  FAILED
+  REFUNDED
+}
+
+enum AiMessageRole {
+  USER
+  ASSISTANT
+  SYSTEM
+}
+
+enum InsightSeverity {
+  INFO
+  POSITIVE
+  WARNING
+  CRITICAL
+}
+
+enum AnomalySeverity {
+  LOW
+  MEDIUM
+  HIGH
+}
+
+enum AnomalyStatus {
+  OPEN
+  ACKNOWLEDGED
+  RESOLVED
+  DISMISSED
+}
+
+enum OcrStatus {
+  PENDING
+  PROCESSED
+  FAILED
+}
+
+// ============================================================================
+// 1. USER MANAGEMENT
+// ============================================================================
+
+model User {
+  id                 BigInt    @id @default(autoincrement()) @db.UnsignedBigInt
+  email              String    @unique @db.VarChar(191)
+  passwordHash       String    @map("password_hash") @db.VarChar(255)
+  defaultWorkspaceId BigInt?   @map("default_workspace_id") @db.UnsignedBigInt
+  isActive           Boolean   @default(true) @map("is_active")
+  emailVerifiedAt    DateTime? @map("email_verified_at")
+  createdAt          DateTime  @default(now()) @map("created_at")
+  updatedAt          DateTime  @updatedAt @map("updated_at")
+
+  profile             UserProfile?
+  ownedWorkspaces     Workspace[]             @relation("WorkspaceOwner")
+  memberships         WorkspaceMember[]
+  sentInvitations     WorkspaceInvitation[]   @relation("InvitationSender")
+  createdTransactions Transaction[]           @relation("TransactionCreator")
+  createdTransfers    Transfer[]              @relation("TransferCreator")
+  uploadedAttachments TransactionAttachment[]
+  aiConversations     AiConversation[]
+  uploadedReceipts    ReceiptDocument[]
+  notifications       Notification[]
+  auditLogs           AuditLog[]
+  sessions            UserSession[]
+  authTokens          AuthToken[]
+  settings            Setting[]
+
+  @@index([isActive])
+  @@index([defaultWorkspaceId])
+  @@map("users")
+}
+
+model UserProfile {
+  id                BigInt   @id @default(autoincrement()) @db.UnsignedBigInt
+  userId            BigInt   @unique @map("user_id") @db.UnsignedBigInt
+  fullName          String   @map("full_name") @db.VarChar(120)
+  avatarUrl         String?  @map("avatar_url") @db.VarChar(512)
+  phone             String?  @db.VarChar(32)
+  timezone          String   @default("Asia/Kolkata") @db.VarChar(64)
+  preferredCurrency String   @default("INR") @map("preferred_currency") @db.Char(3)
+  planTier          String   @default("FREE") @map("plan_tier") @db.VarChar(32)
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("user_profiles")
+}
+
+// ============================================================================
+// 2. WORKSPACE MANAGEMENT
+// ============================================================================
+
+model Workspace {
+  id           BigInt        @id @default(autoincrement()) @db.UnsignedBigInt
+  ownerId      BigInt        @map("owner_id") @db.UnsignedBigInt
+  name         String        @db.VarChar(120)
+  slug         String        @unique @db.VarChar(140)
+  type         WorkspaceType @default(PERSONAL)
+  currencyCode String        @default("INR") @map("currency_code") @db.Char(3)
+  isActive     Boolean       @default(true) @map("is_active")
+  archivedAt   DateTime?     @map("archived_at")
+  createdAt    DateTime      @default(now()) @map("created_at")
+  updatedAt    DateTime      @updatedAt @map("updated_at")
+
+  owner               User                    @relation("WorkspaceOwner", fields: [ownerId], references: [id], onDelete: Restrict)
+  members             WorkspaceMember[]
+  invitations         WorkspaceInvitation[]
+  accounts            Account[]
+  categories          Category[]
+  transactions        Transaction[]
+  attachments         TransactionAttachment[]
+  transfers           Transfer[]
+  budgets             Budget[]
+  savingsGoals        SavingsGoal[]
+  assets              Asset[]
+  liabilities         Liability[]
+  bills               Bill[]
+  business            Business?
+  customers           Customer[]
+  vendors             Vendor[]
+  products            Product[]
+  invoices            Invoice[]
+  invoiceItems        InvoiceItem[]
+  payments            Payment[]
+  aiConversations     AiConversation[]
+  aiMessages          AiMessage[]
+  aiInsights          AiInsight[]
+  forecasts           Forecast[]
+  anomalyAlerts       AnomalyAlert[]
+  receiptDocuments    ReceiptDocument[]
+  notifications       Notification[]
+  auditLogs           AuditLog[]
+  settings            Setting[]
+
+  @@index([ownerId, type])
+  @@index([type, isActive, archivedAt])
+  @@map("workspaces")
+}
+
+model WorkspaceMember {
+  id          BigInt           @id @default(autoincrement()) @db.UnsignedBigInt
+  workspaceId BigInt           @map("workspace_id") @db.UnsignedBigInt
+  userId      BigInt           @map("user_id") @db.UnsignedBigInt
+  role        WorkspaceRole    @default(EMPLOYEE)
+  status      MembershipStatus @default(ACTIVE)
+  joinedAt    DateTime         @default(now()) @map("joined_at")
+  updatedAt   DateTime         @updatedAt @map("updated_at")
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, userId])
+  @@index([userId, status])
+  @@map("workspace_members")
+}
+
+model WorkspaceInvitation {
+  id          BigInt           @id @default(autoincrement()) @db.UnsignedBigInt
+  workspaceId BigInt           @map("workspace_id") @db.UnsignedBigInt
+  invitedById BigInt           @map("invited_by_id") @db.UnsignedBigInt
+  email       String           @db.VarChar(191)
+  role        WorkspaceRole    @default(EMPLOYEE)
+  tokenHash   String           @unique @map("token_hash") @db.VarChar(128)
+  status      InvitationStatus @default(PENDING)
+  expiresAt   DateTime         @map("expires_at")
+  acceptedAt  DateTime?        @map("accepted_at")
+  createdAt   DateTime         @default(now()) @map("created_at")
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  invitedBy User      @relation("InvitationSender", fields: [invitedById], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, status])
+  @@index([email, status])
+  @@map("workspace_invitations")
+}
+
+// ============================================================================
+// 3. FINANCE CORE (EVERY TABLE SCOPED BY workspace_id)
+// ============================================================================
+
+model Account {
+  id             BigInt      @id @default(autoincrement()) @db.UnsignedBigInt
+  workspaceId    BigInt      @map("workspace_id") @db.UnsignedBigInt
+  name           String      @db.VarChar(120)
+  institution    String      @db.VarChar(120)
+  accountType    AccountType @map("account_type")
+  maskedNumber   String?     @map("masked_number") @db.VarChar(32)
+  currencyCode   String      @default("INR") @map("currency_code") @db.Char(3)
+  openingBalance Decimal     @default(0.0000) @map("opening_balance") @db.Decimal(19, 4)
+  currentBalance Decimal     @default(0.0000) @map("current_balance") @db.Decimal(19, 4)
+  isActive       Boolean     @default(true) @map("is_active")
+  createdAt      DateTime    @default(now()) @map("created_at")
+  updatedAt      DateTime    @updatedAt @map("updated_at")
+
+  workspace         Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  transactions      Transaction[]
+  outgoingTransfers Transfer[]    @relation("TransferFromAccount")
+  incomingTransfers Transfer[]    @relation("TransferToAccount")
+  savingsGoals      SavingsGoal[]
+  bills             Bill[]
+  payments          Payment[]
+
+  @@index([workspaceId, isActive])
+  @@index([workspaceId, accountType])
+  @@map("accounts")
+}
+
+model Category {
+  id          BigInt       @id @default(autoincrement()) @db.UnsignedBigInt
+  workspaceId BigInt       @map("workspace_id") @db.UnsignedBigInt
+  parentId    BigInt?      @map("parent_id") @db.UnsignedBigInt
+  name        String       @db.VarChar(80)
+  kind        CategoryKind
+  colorHex    String?      @map("color_hex") @db.VarChar(16)
+  iconName    String?      @map("icon_name") @db.VarChar(48)
+  isSystem    Boolean      @default(false) @map("is_system")
+  createdAt   DateTime     @default(now()) @map("created_at")
+  updatedAt   DateTime     @updatedAt @map("updated_at")
+
+  workspace    Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  parent       Category?     @relation("CategoryHierarchy", fields: [parentId], references: [id], onDelete: SetNull)
+  children     Category[]    @relation("CategoryHierarchy")
+  transactions Transaction[]
+  budgets      Budget[]
+  bills        Bill[]
+
+  @@unique([workspaceId, name, kind])
+  @@index([workspaceId, kind])
+  @@map("categories")
+}
+
+model Transfer {
+  id            BigInt   @id @default(autoincrement()) @db.UnsignedBigInt
+  workspaceId   BigInt   @map("workspace_id") @db.UnsignedBigInt
+  fromAccountId BigInt   @map("from_account_id") @db.UnsignedBigInt
+  toAccountId   BigInt   @map("to_account_id") @db.UnsignedBigInt
+  createdById   BigInt?  @map("created_by_id") @db.UnsignedBigInt
+  amount        Decimal  @db.Decimal(19, 4)
+  feeAmount     Decimal  @default(0.0000) @map("fee_amount") @db.Decimal(19, 4)
+  currencyCode  String   @default("INR") @map("currency_code") @db.Char(3)
+  transferDate  DateTime @map("transfer_date")
+  referenceNo   String?  @map("reference_no") @db.VarChar(64)
+  notes         String?  @db.VarChar(255)
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  workspace    Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  fromAccount  Account       @relation("TransferFromAccount", fields: [fromAccountId], references: [id], onDelete: Restrict)
+  toAccount    Account       @relation("TransferToAccount", fields: [toAccountId], references: [id], onDelete: Restrict)
+  createdBy    User?         @relation("TransferCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  transactions Transaction[]
+
+  @@index([workspaceId, transferDate])
+  @@index([fromAccountId])
+  @@index([toAccountId])
+  @@map("transfers")
+}
+
+model Transaction {
+  id                 BigInt            @id @default(autoincrement()) @db.UnsignedBigInt
+  workspaceId        BigInt            @map("workspace_id") @db.UnsignedBigInt
+  accountId          BigInt            @map("account_id") @db.UnsignedBigInt
+  categoryId         BigInt?           @map("category_id") @db.UnsignedBigInt
+  createdById        BigInt?           @map("created_by_id") @db.UnsignedBigInt
+  transferId         BigInt?           @map("transfer_id") @db.UnsignedBigInt
+  invoiceId          BigInt?           @map("invoice_id") @db.UnsignedBigInt
+  billId             BigInt?           @map("bill_id") @db.UnsignedBigInt
+  type               TransactionType
+  amount             Decimal           @db.Decimal(19, 4)
+  currencyCode       String            @default("INR") @map("currency_code") @db.Char(3)
+  transactionDate    DateTime          @map("transaction_date")
+  description        String            @db.VarChar(180)
+  counterparty       String?           @db.VarChar(120)
+  referenceNo        String?           @map("reference_no") @db.VarChar(64)
+  status             TransactionStatus @default(CLEARED)
+  isInternalTransfer Boolean           @default(false) @map("is_internal_transfer")
+  notes              String?           @db.Text
+  createdAt          DateTime          @default(now()) @map("created_at")
+  updatedAt          DateTime          @updatedAt @map("updated_at")
+
+  workspace        Workspace               @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  account          Account                 @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  category         Category?               @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  createdBy        User?                   @relation("TransactionCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  transfer         Transfer?               @relation(fields: [transferId], references: [id], onDelete: SetNull)
+  invoice          Invoice?                @relation(fields: [invoiceId], references: [id], onDelete: SetNull)
+  bill             Bill?                   @relation(fields: [billId], references: [id], onDelete: SetNull)
+  attachments      TransactionAttachment[]
+  payments         Payment[]
+  anomalyAlerts    AnomalyAlert[]
+  receiptDocuments ReceiptDocument[]
+
+  @@index([workspaceId, transactionDate])
+  @@index([workspaceId, type, isInternalTransfer])
+  @@index([workspaceId, accountId])
+  @@index([workspaceId, categoryId])
+  @@index([transferId])
+  @@map("transactions")
+}
+
+model TransactionAttachment {
+  id            BigInt   @id @default(autoincrement()) @db.UnsignedBigInt
+  workspaceId   BigInt   @map("workspace_id") @db.UnsignedBigInt
+  transactionId BigInt   @map("transaction_id") @db.UnsignedBigInt
+  uploadedById  BigInt?  @map("uploaded_by_id") @db.UnsignedBigInt
+  fileName      String   @map("file_name") @db.VarChar(191)
+  mimeType      String   @map("mime_type") @db.VarChar(100)
+  fileSizeBytes Int      @map("file_size_bytes") @db.UnsignedInt
+  storageUrl    String   @map("storage_url") @db.VarChar(512)
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  workspace   Workspace   @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  transaction Transaction @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+  uploadedBy  User?       @relation(fields: [uploadedById], references: [id], onDelete: SetNull)
+
+  @@index([workspaceId, transactionId])
+  @@map("transaction_attachments")
+}
+
+model Budget {
+  id                BigInt       @id @default(autoincrement()) @db.UnsignedBigInt
+  workspaceId       BigInt       @map("workspace_id") @db.UnsignedBigInt
+  categoryId        BigInt       @map("category_id") @db.UnsignedBigInt
+  name              String       @db.VarChar(120)
+  periodType        BudgetPeriod @default(MONTHLY) @map("period_type")
+  periodStart       DateTime     @map("period_start") @db.Date
+  periodEnd         DateTime     @map("period_end") @db.Date
+  limitAmount       Decimal      @map("limit_amount") @db.Decimal(19, 4)
+  currencyCode      String       @default("INR") @map("currency_code") @db.Char(3)
+  alertThresholdPct Int          @default(80) @map("alert_threshold_pct")
+  createdAt         DateTime     @default(now()) @map("created_at")
+  updatedAt         DateTime     @updatedAt @map("updated_at")
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  category  Category  @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, categoryId, periodStart, periodEnd])
+  @@index([workspaceId, periodStart, periodEnd])
+  @@map("budgets")
+}
+
+model SavingsGoal {
+  id                  BigInt     @id @default(autoincrement()) @db.UnsignedBigInt
+  workspaceId         BigInt     @map("workspace_id") @db.UnsignedBigInt
+  linkedAccountId     BigInt?    @map("linked_account_id") @db.UnsignedBigInt
+  title               String     @db.VarChar(120)
+  category            String     @db.VarChar(64)
+  targetAmount        Decimal    @map("target_amount") @db.Decimal(19, 4)
+  currentAmount       Decimal    @default(0.0000) @map("current_amount") @db.Decimal(19, 4)
+  monthlyContribution Decimal    @default(0.0000) @map("monthly_contribution") @db.Decimal(19, 4)
+  currencyCode        String     @default("INR") @map("currency_code") @db.Char(3)
+  targetDate          DateTime   @map("target_date") @db.Date
+  status              GoalStatus @default(ACTIVE)
+  featured            Boolean    @default(false)
+  createdAt           DateTime   @default(now()) @map("created_at")
+  updatedAt           DateTime   @updatedAt @map("updated_at")
+
+  workspace     Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  linkedAccount Account?  @relation(fields: [linkedAccountId], references: [id], onDelete: SetNull)
+
+  @@index([workspaceId, status])
+  @@map("savings_goals")
+}
+
+model Asset {
+  id            BigInt    @id @default(autoincrement()) @db.UnsignedBigInt
+  workspaceId   BigInt    @map("workspace_id") @db.UnsignedBigInt
+  name          String    @db.VarChar(120)
+  assetType     AssetType @map("asset_type")
+  currentValue  Decimal   @map("current_value") @db.Decimal(19, 4)
+  purchaseValue Decimal?  @map("purchase_value") @db.Decimal(19, 4)
+  currencyCode  String    @default("INR") @map("currency_code") @db.Char(3)
+  liquidity     String    @default("Medium") @db.VarChar(32)
+  valuationDate DateTime  @map("valuation_date") @db.Date
+  notes         String?   @db.Text
+  createdAt     DateTime  @default(now()) @map("created_at")
+  updatedAt     DateTime  @updatedAt @map("updated_at")
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, assetType])
+  @@map("assets")
+}
+
+model Liability {
+  id                 BigInt        @id @default(autoincrement()) @db.UnsignedBigInt
+  workspaceId        BigInt        @map("workspace_id") @db.UnsignedBigInt
+  name               String        @db.VarChar(120)
+  liabilityType      LiabilityType @map("liability_type")
+  principalAmount    Decimal       @map("principal_amount") @db.Decimal(19, 4)
+  outstandingBalance Decimal       @map("outstanding_balance") @db.Decimal(19, 4)
+  interestRate       Decimal?      @map("interest_rate") @db.Decimal(6, 3)
+  currencyCode       String        @default("INR") @map("currency_code") @db.Char(3)
+  dueDate            DateTime?     @map("due_date") @db.Date
+  lenderName         String?       @map("lender_name") @db.VarChar(120)
+  notes              String?       @db.Text
+  createdAt          DateTime      @default(now()) @map("created_at")
+  updatedAt          DateTime      @updatedAt @map("updated_at")
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, liabilityType])
+  @@map("liabilities")
+}
+
+model Bill {
+  id           BigInt         @id @default(autoincrement()) @db.UnsignedBigInt
+  workspaceId  BigInt         @map("workspace_id") @db.UnsignedBigInt
+  vendorId     BigInt?        @map("vendor_id") @db.UnsignedBigInt
+  categoryId   BigInt?        @map("category_id") @db.UnsignedBigInt
+  accountId    BigInt?        @map("account_id") @db.UnsignedBigInt
+  title        String         @db.VarChar(140)
+  providerName String         @map("provider_name") @db.VarChar(120)
+  amount       Decimal        @db.Decimal(19, 4)
+  currencyCode String         @default("INR") @map("currency_code") @db.Char(3)
+  dueDate      DateTime       @map("due_date") @db.Date
+  paidAt       DateTime?      @map("paid_at")
+  recurrence   BillRecurrence @default(MONTHLY)
+  status       BillStatus     @default(UPCOMING)
+  autopay      Boolean        @default(false)
+  notes        String?        @db.Text
+  createdAt    DateTime       @default(now()) @map("created_at")
+  updatedAt    DateTime       @updatedAt @map("updated_at")
+
+  workspace        Workspace         @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  vendor           Vendor?           @relation(fields: [vendorId], references: [id], onDelete: SetNull)
+  category         Category?         @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  account          Account?          @relation(fields: [accountId], references: [id], onDelete: SetNull)
+  transactions     Transaction[]
+  payments         Payment[]
+  receiptDocuments ReceiptDocument[]
+
+  @@index([workspaceId, status, dueDate])
+  @@map("bills")
+}
+
+// ============================================================================
+// 4. BUSINESS MANAGEMENT (ONE DEDICATED WORKSPACE PER BUSINESS)
+// ============================================================================
+
+model Business {
+  id                   BigInt    @id @default(autoincrement()) @db.UnsignedBigInt
+  workspaceId          BigInt    @unique @map("workspace_id") @db.UnsignedBigInt
+  legalName            String    @map("legal_name") @db.VarChar(160)
+  displayName          String    @map("display_name") @db.VarChar(120)
+  industry             String    @db.VarChar(80)
+  taxId                String?   @map("tax_id") @db.VarChar(64)
+  registrationNumber   String?   @map("registration_number") @db.VarChar(64)
+  baseCurrency         String    @default("INR") @map("base_currency") @db.Char(3)
+  fiscalYearStartMonth Int       @default(4) @map("fiscal_year_start_month")
+  addressLine1         String?   @map("address_line1") @db.VarChar(255)
+  city                 String?   @db.VarChar(80)
+  country              String?   @db.VarChar(80)
+  website              String?   @db.VarChar(255)
+  archivedAt           DateTime? @map("archived_at")
+  createdAt            DateTime  @default(now()) @map("created_at")
+  updatedAt            DateTime  @updatedAt @map("updated_at")
+
+  workspace Workspace  @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  customers Customer[]
+  vendors   Vendor[]
+  products  Product[]
+  invoices  Invoice[]
+
+  @@index([taxId])
+  @@index([archivedAt])
+  @@map("businesses")
+}
+
+model Customer {
+  id                BigInt   @id @default(autoincrement()) @db.UnsignedBigInt
+  workspaceId       BigInt   @map("workspace_id") @db.UnsignedBigInt
+  businessId        BigInt   @map("business_id") @db.UnsignedBigInt
+  name              String   @db.VarChar(120)
+  companyName       String?  @map("company_name") @db.VarChar(160)
+  email             String?  @db.VarChar(191)
+  phone             String?  @db.VarChar(32)
+  taxId             String?  @map("tax_id") @db.VarChar(64)
+  billingAddress    String?  @map("billing_address") @db.Text
+  currencyCode      String   @default("INR") @map("currency_code") @db.Char(3)
+  openingReceivable Decimal  @default(0.0000) @map("opening_receivable") @db.Decimal(19, 4)
+  isActive          Boolean  @default(true) @map("is_active")
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  business  Business  @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  invoices  Invoice[]
+
+  @@index([workspaceId, businessId])
+  @@index([workspaceId, email])
+  @@map("customers")
+}
+
+model Vendor {
+  id               BigInt   @id @default(autoincrement()) @db.UnsignedBigInt
+  workspaceId      BigInt   @map("workspace_id") @db.UnsignedBigInt
+  businessId       BigInt   @map("business_id") @db.UnsignedBigInt
+  name             String   @db.VarChar(120)
+  companyName      String?  @map("company_name") @db.VarChar(160)
+  email            String?  @db.VarChar(191)
+  phone            String?  @db.VarChar(32)
+  taxId            String?  @map("tax_id") @db.VarChar(64)
+  paymentTermsDays Int      @default(30) @map("payment_terms_days")
+  currencyCode     String   @default("INR") @map("currency_code") @db.Char(3)
+  openingPayable   Decimal  @default(0.0000) @map("opening_payable") @db.Decimal(19, 4)
+  isActive         Boolean  @default(true) @map("is_active")
+  createdAt        DateTime @default(now()) @map("created_at")
+  updatedAt        DateTime @updatedAt @map("updated_at")
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  business  Business  @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  bills     Bill[]
+
+  @@index([workspaceId, businessId])
+  @@map("vendors")
+}
+
+model Product {
+  id           BigInt          @id @default(autoincrement()) @db.UnsignedBigInt
+  workspaceId  BigInt          @map("workspace_id") @db.UnsignedBigInt
+  businessId   BigInt          @map("business_id") @db.UnsignedBigInt
+  sku          String          @db.VarChar(64)
+  name         String          @db.VarChar(140)
+  description  String?         @db.Text
+  itemType     ProductItemType @default(SERVICE) @map("item_type")
+  unitPrice    Decimal         @map("unit_price") @db.Decimal(19, 4)
+  costPrice    Decimal?        @map("cost_price") @db.Decimal(19, 4)
+  taxRatePct   Decimal         @default(0.00) @map("tax_rate_pct") @db.Decimal(5, 2)
+  currencyCode String          @default("INR") @map("currency_code") @db.Char(3)
+  isActive     Boolean         @default(true) @map("is_active")
+  createdAt    DateTime        @default(now()) @map("created_at")
+  updatedAt    DateTime        @updatedAt @map("updated_at")
+
+  workspace    Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  business     Business      @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  invoiceItems InvoiceItem[]
+
+  @@unique([workspaceId, sku])
+  @@index([workspaceId, businessId, isActive])
+  @@map("products")
+}
+
+model Invoice {
+  id            BigInt        @id @default(autoincrement()) @db.UnsignedBigInt
+  workspaceId   BigInt        @map("workspace_id") @db.UnsignedBigInt
+  businessId    BigInt        @map("business_id") @db.UnsignedBigInt
+  customerId    BigInt        @map("customer_id") @db.UnsignedBigInt
+  invoiceNumber String        @map("invoice_number") @db.VarChar(64)
+  issueDate     DateTime      @map("issue_date") @db.Date
+  dueDate       DateTime      @map("due_date") @db.Date
+  status        InvoiceStatus @default(DRAFT)
+  currencyCode  String        @default("INR") @map("currency_code") @db.Char(3)
+  subtotal      Decimal       @db.Decimal(19, 4)
+  taxTotal      Decimal       @default(0.0000) @map("tax_total") @db.Decimal(19, 4)
+  discountTotal Decimal       @default(0.0000) @map("discount_total") @db.Decimal(19, 4)
+  totalAmount   Decimal       @map("total_amount") @db.Decimal(19, 4)
+  amountPaid    Decimal       @default(0.0000) @map("amount_paid") @db.Decimal(19, 4)
+  balanceDue    Decimal       @map("balance_due") @db.Decimal(19, 4)
+  notes         String?       @db.Text
+  createdAt     DateTime      @default(now()) @map("created_at")
+  updatedAt     DateTime      @updatedAt @map("updated_at")
+
+  workspace    Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  business     Business      @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  customer     Customer      @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  items        InvoiceItem[]
+  payments     Payment[]
+  transactions Transaction[]
+
+  @@unique([workspaceId, invoiceNumber])
+  @@index([workspaceId, status, dueDate])
+  @@index([customerId])
+  @@map("invoices")
+}
+
+model InvoiceItem {
+  id          BigInt  @id @default(autoincrement()) @db.UnsignedBigInt
+  workspaceId BigInt  @map("workspace_id") @db.UnsignedBigInt
+  invoiceId   BigInt  @map("invoice_id") @db.UnsignedBigInt
+  productId   BigInt? @map("product_id") @db.UnsignedBigInt
+  description String  @db.VarChar(255)
+  quantity    Decimal @db.Decimal(14, 4)
+  unitPrice   Decimal @map("unit_price") @db.Decimal(19, 4)
+  taxRatePct  Decimal @default(0.00) @map("tax_rate_pct") @db.Decimal(5, 2)
+  lineTotal   Decimal @map("line_total") @db.Decimal(19, 4)
+  sortOrder   Int     @default(0) @map("sort_order")
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  invoice   Invoice   @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  product   Product?  @relation(fields: [productId], references: [id], onDelete: SetNull)
+
+  @@index([workspaceId, invoiceId])
+  @@map("invoice_items")
+}
+
+model Payment {
+  id            BigInt           @id @default(autoincrement()) @db.UnsignedBigInt
+  workspaceId   BigInt           @map("workspace_id") @db.UnsignedBigInt
+  invoiceId     BigInt?          @map("invoice_id") @db.UnsignedBigInt
+  billId        BigInt?          @map("bill_id") @db.UnsignedBigInt
+  accountId     BigInt           @map("account_id") @db.UnsignedBigInt
+  transactionId BigInt?          @map("transaction_id") @db.UnsignedBigInt
+  direction     PaymentDirection
+  paymentMethod PaymentMethod    @map("payment_method")
+  amount        Decimal          @db.Decimal(19, 4)
+  currencyCode  String           @default("INR") @map("currency_code") @db.Char(3)
+  paymentDate   DateTime         @map("payment_date")
+  referenceNo   String?          @map("reference_no") @db.VarChar(64)
+  status        PaymentStatus    @default(COMPLETED)
+  notes         String?          @db.VarChar(255)
+  createdAt     DateTime         @default(now()) @map("created_at")
+  updatedAt     DateTime         @updatedAt @map("updated_at")
+
+  workspace   Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  invoice     Invoice?     @relation(fields: [invoiceId], references: [id], onDelete: SetNull)
+  bill        Bill?        @relation(fields: [billId], references: [id], onDelete: SetNull)
+  account     Account      @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  transaction Transaction? @relation(fields: [transactionId], references: [id], onDelete: SetNull)
+
+  @@index([workspaceId, paymentDate])
+  @@index([invoiceId])
+  @@index([billId])
+  @@map("payments")
+}
+
+// ============================================================================
+// 5. AI MANAGEMENT
+// ============================================================================
+
+model AiConversation {
+  id           BigInt   @id @default(autoincrement()) @db.UnsignedBigInt
+  workspaceId  BigInt   @map("workspace_id") @db.UnsignedBigInt
+  userId       BigInt   @map("user_id") @db.UnsignedBigInt
+  title        String   @db.VarChar(160)
+  contextScope String   @default("GENERAL") @map("context_scope") @db.VarChar(64)
+  isArchived   Boolean  @default(false) @map("is_archived")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  workspace Workspace   @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user      User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  messages  AiMessage[]
+
+  @@index([workspaceId, userId, updatedAt])
+  @@map("ai_conversations")
+}
+
+model AiMessage {
+  id             BigInt        @id @default(autoincrement()) @db.UnsignedBigInt
+  workspaceId    BigInt        @map("workspace_id") @db.UnsignedBigInt
+  conversationId BigInt        @map("conversation_id") @db.UnsignedBigInt
+  role           AiMessageRole
+  content        String        @db.Text
+  metadataJson   Json?         @map("metadata_json")
+  tokenCount     Int?          @map("token_count")
+  createdAt      DateTime      @default(now()) @map("created_at")
+
+  workspace    Workspace      @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  conversation AiConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, conversationId, createdAt])
+  @@map("ai_messages")
+}
+
+model AiInsight {
+  id           BigInt          @id @default(autoincrement()) @db.UnsignedBigInt
+  workspaceId  BigInt          @map("workspace_id") @db.UnsignedBigInt
+  category     String          @db.VarChar(64)
+  severity     InsightSeverity @default(INFO)
+  title        String          @db.VarChar(160)
+  summary      String          @db.Text
+  impactAmount Decimal?        @map("impact_amount") @db.Decimal(19, 4)
+  currencyCode String          @default("INR") @map("currency_code") @db.Char(3)
+  isDismissed  Boolean         @default(false) @map("is_dismissed")
+  generatedAt  DateTime        @default(now()) @map("generated_at")
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, isDismissed, generatedAt])
+  @@map("ai_insights")
+}
+
+model Forecast {
+  id                   BigInt   @id @default(autoincrement()) @db.UnsignedBigInt
+  workspaceId          BigInt   @map("workspace_id") @db.UnsignedBigInt
+  horizonMonths        Int      @map("horizon_months")
+  forecastDate         DateTime @map("forecast_date") @db.Date
+  projectedIncome      Decimal  @map("projected_income") @db.Decimal(19, 4)
+  projectedExpenses    Decimal  @map("projected_expenses") @db.Decimal(19, 4)
+  projectedCashBalance Decimal  @map("projected_cash_balance") @db.Decimal(19, 4)
+  confidenceScore      Decimal  @map("confidence_score") @db.Decimal(5, 2)
+  currencyCode         String   @default("INR") @map("currency_code") @db.Char(3)
+  modelVersion         String   @default("v1") @map("model_version") @db.VarChar(32)
+  createdAt            DateTime @default(now()) @map("created_at")
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, forecastDate])
+  @@map("forecasts")
+}
+
+model AnomalyAlert {
+  id             BigInt          @id @default(autoincrement()) @db.UnsignedBigInt
+  workspaceId    BigInt          @map("workspace_id") @db.UnsignedBigInt
+  transactionId  BigInt?         @map("transaction_id") @db.UnsignedBigInt
+  alertType      String          @map("alert_type") @db.VarChar(64)
+  severity       AnomalySeverity @default(MEDIUM)
+  title          String          @db.VarChar(160)
+  description    String          @db.Text
+  detectedAmount Decimal?        @map("detected_amount") @db.Decimal(19, 4)
+  expectedAmount Decimal?        @map("expected_amount") @db.Decimal(19, 4)
+  currencyCode   String          @default("INR") @map("currency_code") @db.Char(3)
+  status         AnomalyStatus   @default(OPEN)
+  detectedAt     DateTime        @default(now()) @map("detected_at")
+  resolvedAt     DateTime?       @map("resolved_at")
+
+  workspace   Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  transaction Transaction? @relation(fields: [transactionId], references: [id], onDelete: SetNull)
+
+  @@index([workspaceId, status, severity])
+  @@map("anomaly_alerts")
+}
+
+model ReceiptDocument {
+  id              BigInt    @id @default(autoincrement()) @db.UnsignedBigInt
+  workspaceId     BigInt    @map("workspace_id") @db.UnsignedBigInt
+  uploadedById    BigInt?   @map("uploaded_by_id") @db.UnsignedBigInt
+  transactionId   BigInt?   @map("transaction_id") @db.UnsignedBigInt
+  billId          BigInt?   @map("bill_id") @db.UnsignedBigInt
+  fileName        String    @map("file_name") @db.VarChar(191)
+  mimeType        String    @map("mime_type") @db.VarChar(100)
+  storageUrl      String    @map("storage_url") @db.VarChar(512)
+  ocrStatus       OcrStatus @default(PENDING) @map("ocr_status")
+  extractedVendor String?   @map("extracted_vendor") @db.VarChar(140)
+  extractedAmount Decimal?  @map("extracted_amount") @db.Decimal(19, 4)
+  currencyCode    String    @default("INR") @map("currency_code") @db.Char(3)
+  extractedDate   DateTime? @map("extracted_date") @db.Date
+  extractedJson   Json?     @map("extracted_json")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+
+  workspace   Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  uploadedBy  User?        @relation(fields: [uploadedById], references: [id], onDelete: SetNull)
+  transaction Transaction? @relation(fields: [transactionId], references: [id], onDelete: SetNull)
+  bill        Bill?        @relation(fields: [billId], references: [id], onDelete: SetNull)
+
+  @@index([workspaceId, ocrStatus])
+  @@map("receipt_documents")
+}
+
+// ============================================================================
+// 6. SYSTEM
+// ============================================================================
+
+model Notification {
+  id          BigInt    @id @default(autoincrement()) @db.UnsignedBigInt
+  workspaceId BigInt?   @map("workspace_id") @db.UnsignedBigInt
+  userId      BigInt    @map("user_id") @db.UnsignedBigInt
+  type        String    @db.VarChar(64)
+  title       String    @db.VarChar(160)
+  message     String    @db.Text
+  isRead      Boolean   @default(false) @map("is_read")
+  readAt      DateTime? @map("read_at")
+  actionUrl   String?   @map("action_url") @db.VarChar(255)
+  createdAt   DateTime  @default(now()) @map("created_at")
+
+  workspace Workspace? @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isRead, createdAt])
+  @@index([workspaceId, createdAt])
+  @@map("notifications")
+}
+
+model AuditLog {
+  id          BigInt   @id @default(autoincrement()) @db.UnsignedBigInt
+  workspaceId BigInt?  @map("workspace_id") @db.UnsignedBigInt
+  userId      BigInt?  @map("user_id") @db.UnsignedBigInt
+  action      String   @db.VarChar(80)
+  entityType  String   @map("entity_type") @db.VarChar(64)
+  entityId    String?  @map("entity_id") @db.VarChar(64)
+  ipAddress   String?  @map("ip_address") @db.VarChar(64)
+  userAgent   String?  @map("user_agent") @db.VarChar(255)
+  beforeJson  Json?    @map("before_json")
+  afterJson   Json?    @map("after_json")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  workspace Workspace? @relation(fields: [workspaceId], references: [id], onDelete: SetNull)
+  user      User?      @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([workspaceId, createdAt])
+  @@index([userId, createdAt])
+  @@index([entityType, entityId])
+  @@map("audit_logs")
+}
+
+model UserSession {
+  id           BigInt    @id @default(autoincrement()) @db.UnsignedBigInt
+  userId       BigInt    @map("user_id") @db.UnsignedBigInt
+  tokenHash    String    @unique @map("token_hash") @db.VarChar(128)
+  ipAddress    String?   @map("ip_address") @db.VarChar(64)
+  userAgent    String?   @map("user_agent") @db.VarChar(255)
+  lastActiveAt DateTime  @default(now()) @map("last_active_at")
+  expiresAt    DateTime  @map("expires_at")
+  revokedAt    DateTime? @map("revoked_at")
+  createdAt    DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, expiresAt])
+  @@map("user_sessions")
+}
+
+model AuthToken {
+  id         BigInt           @id @default(autoincrement()) @db.UnsignedBigInt
+  userId     BigInt           @map("user_id") @db.UnsignedBigInt
+  purpose    AuthTokenPurpose
+  tokenHash  String           @unique @map("token_hash") @db.VarChar(128)
+  expiresAt  DateTime         @map("expires_at")
+  consumedAt DateTime?        @map("consumed_at")
+  createdAt  DateTime         @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, purpose, expiresAt])
+  @@map("auth_tokens")
+}
+
+model Setting {
+  id           BigInt   @id @default(autoincrement()) @db.UnsignedBigInt
+  workspaceId  BigInt?  @map("workspace_id") @db.UnsignedBigInt
+  userId       BigInt?  @map("user_id") @db.UnsignedBigInt
+  settingKey   String   @map("setting_key") @db.VarChar(100)
+  settingValue Json     @map("setting_value")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  workspace Workspace? @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  user      User?      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, userId, settingKey])
+  @@index([workspaceId, settingKey])
+  @@index([userId, settingKey])
+  @@map("settings")
+}
