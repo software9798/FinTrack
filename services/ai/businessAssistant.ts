@@ -33,7 +33,7 @@ export function generateBusinessAiReply(
   });
 
   const pendingInvoices = company.invoices.filter((i) => i.status !== 'paid');
-  const pendingTotal = pendingInvoices.reduce((s, i) => s + i.amount, 0);
+  const pendingTotal = pendingInvoices.reduce((s, i) => s + i.balanceDue, 0);
   const overdueInvoices = company.invoices.filter((i) => i.status === 'overdue');
   const unpaidBills = company.bills.filter((b) => b.status !== 'paid');
   const unpaidBillsTotal = unpaidBills.reduce((s, b) => s + b.amount, 0);

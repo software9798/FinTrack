@@ -969,9 +969,12 @@ export async function createBusinessWithWorkspace(
   input: {
     legalName: string;
     displayName: string;
+    businessType?: string;
     industry: string;
     taxId?: string;
     registrationNumber?: string;
+    contactEmail?: string;
+    contactPhone?: string;
     baseCurrency: string;
     fiscalYearStartMonth: number;
     openingCashBalance: number;
@@ -1001,9 +1004,12 @@ export async function createBusinessWithWorkspace(
           create: {
             legalName: input.legalName,
             displayName: input.displayName,
+            businessType: input.businessType ?? 'Private Limited',
             industry: input.industry,
             taxId: input.taxId,
             registrationNumber: input.registrationNumber,
+            contactEmail: input.contactEmail,
+            contactPhone: input.contactPhone,
             baseCurrency: input.baseCurrency,
             fiscalYearStartMonth: input.fiscalYearStartMonth,
             addressLine1: input.addressLine1,
@@ -1047,9 +1053,12 @@ export async function updateBusinessProfile(
   patch: Partial<{
     legalName: string;
     displayName: string;
+    businessType: string;
     industry: string;
     taxId: string;
     registrationNumber: string;
+    contactEmail: string;
+    contactPhone: string;
     baseCurrency: string;
     fiscalYearStartMonth: number;
     addressLine1: string;

@@ -10,11 +10,49 @@ import type {
   Transaction,
 } from '../types/finance';
 
+function isoOffset(daysOffset: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() + daysOffset);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function thisMonthDay(day: number): string {
+  const now = new Date();
+  const clamped = Math.min(day, Math.max(1, now.getDate()));
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  return `${y}-${m}-${String(clamped).padStart(2, '0')}`;
+}
+
+function monthDayOffset(monthsAgo: number, day: number): string {
+  const d = new Date();
+  d.setDate(1);
+  d.setMonth(d.getMonth() - monthsAgo);
+  const maxDay = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+  const clamped = Math.min(day, maxDay);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  return `${y}-${m}-${String(clamped).padStart(2, '0')}`;
+}
+
+function currentMonthKey(): string {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function currentMonthLabel(): string {
+  const now = new Date();
+  return now.toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
+}
+
 export const DEMO_DATA_METADATA = {
   isDemonstrationData: true,
   label: 'Demonstration Data',
   currency: 'INR' as const,
-  periodLabel: 'Feb 2025',
+  periodLabel: currentMonthLabel(),
   user: {
     name: 'Saurabh Kumar',
     email: 'saurabh.kumar@fintrack.demo',
@@ -134,7 +172,7 @@ export const DEMO_ASSETS_LIABILITIES: AssetLiabilityItem[] = [
 export const DEMO_TRANSACTIONS: Transaction[] = [
   {
     id: 'tx-101',
-    date: '2025-02-28',
+    date: isoOffset(0),
     description: 'Amazon Purchase',
     merchant: 'Amazon India',
     category: 'Shopping',
@@ -147,7 +185,7 @@ export const DEMO_TRANSACTIONS: Transaction[] = [
   },
   {
     id: 'tx-102',
-    date: '2025-02-27',
+    date: isoOffset(0),
     description: 'Product Design Retainer',
     merchant: 'Apex Cloud Labs',
     category: 'Freelance',
@@ -159,7 +197,7 @@ export const DEMO_TRANSACTIONS: Transaction[] = [
   },
   {
     id: 'tx-103',
-    date: '2025-02-26',
+    date: thisMonthDay(24),
     description: 'Electricity Bill',
     merchant: 'BESCOM Utilities',
     category: 'Bills & Utilities',
@@ -171,7 +209,7 @@ export const DEMO_TRANSACTIONS: Transaction[] = [
   },
   {
     id: 'tx-104',
-    date: '2025-02-25',
+    date: thisMonthDay(1),
     description: 'Monthly Salary Credit',
     merchant: 'TechNova Systems Pvt Ltd',
     category: 'Salary',
@@ -183,7 +221,7 @@ export const DEMO_TRANSACTIONS: Transaction[] = [
   },
   {
     id: 'tx-105',
-    date: '2025-02-23',
+    date: thisMonthDay(19),
     description: 'Fresh Groceries & Cafe',
     merchant: 'Blinkit & Third Wave',
     category: 'Food',
@@ -195,7 +233,7 @@ export const DEMO_TRANSACTIONS: Transaction[] = [
   },
   {
     id: 'tx-106',
-    date: '2025-02-21',
+    date: thisMonthDay(5),
     description: 'Apartment Rent Transfer',
     merchant: 'Prestige Residency',
     category: 'Bills & Utilities',
@@ -207,7 +245,7 @@ export const DEMO_TRANSACTIONS: Transaction[] = [
   },
   {
     id: 'tx-107',
-    date: '2025-02-19',
+    date: thisMonthDay(15),
     description: 'Metro Pass & Uber Commute',
     merchant: 'Uber India / Namma Metro',
     category: 'Transport',
@@ -219,7 +257,7 @@ export const DEMO_TRANSACTIONS: Transaction[] = [
   },
   {
     id: 'tx-108',
-    date: '2025-02-16',
+    date: thisMonthDay(14),
     description: 'Apparel & Sneakers',
     merchant: 'Myntra Retail',
     category: 'Shopping',
@@ -231,7 +269,7 @@ export const DEMO_TRANSACTIONS: Transaction[] = [
   },
   {
     id: 'tx-109',
-    date: '2025-02-14',
+    date: thisMonthDay(12),
     description: 'IMAX Movies & Concert Tickets',
     merchant: 'BookMyShow',
     category: 'Entertainment',
@@ -243,7 +281,7 @@ export const DEMO_TRANSACTIONS: Transaction[] = [
   },
   {
     id: 'tx-110',
-    date: '2025-02-10',
+    date: thisMonthDay(8),
     description: 'Health Insurance & Pharmacy',
     merchant: 'Apollo Care',
     category: 'Others',
@@ -253,9 +291,144 @@ export const DEMO_TRANSACTIONS: Transaction[] = [
     workspace: 'personal',
     status: 'cleared',
   },
+  // Prior month Personal ledger entries for MoM growth & category comparisons
+  {
+    id: 'tx-113',
+    date: monthDayOffset(1, 1),
+    description: 'Monthly Salary Credit',
+    merchant: 'TechNova Systems Pvt Ltd',
+    category: 'Salary',
+    amount: 110000,
+    type: 'income',
+    accountName: 'HDFC Salary Account',
+    workspace: 'personal',
+    status: 'cleared',
+  },
+  {
+    id: 'tx-114',
+    date: monthDayOffset(1, 16),
+    description: 'UI Advisory Sprint',
+    merchant: 'Nordic SaaS Studio',
+    category: 'Freelance',
+    amount: 18500,
+    type: 'income',
+    accountName: 'HDFC Salary Account',
+    workspace: 'personal',
+    status: 'cleared',
+  },
+  {
+    id: 'tx-115',
+    date: monthDayOffset(1, 5),
+    description: 'Apartment Rent Transfer',
+    merchant: 'Prestige Residency',
+    category: 'Bills & Utilities',
+    amount: 24000,
+    type: 'expense',
+    accountName: 'HDFC Salary Account',
+    workspace: 'personal',
+    status: 'cleared',
+  },
+  {
+    id: 'tx-116',
+    date: monthDayOffset(1, 14),
+    description: 'Organic Groceries & Dining',
+    merchant: 'Nature Basket & Swiggy',
+    category: 'Food',
+    amount: 15200,
+    type: 'expense',
+    accountName: 'SBI Everyday Checking',
+    workspace: 'personal',
+    status: 'cleared',
+  },
+  {
+    id: 'tx-117',
+    date: monthDayOffset(1, 18),
+    description: 'Electronics & Home Office',
+    merchant: 'Amazon India',
+    category: 'Shopping',
+    amount: 11800,
+    type: 'expense',
+    accountName: 'HDFC Millennia Credit Card',
+    workspace: 'personal',
+    status: 'cleared',
+  },
+  {
+    id: 'tx-118',
+    date: monthDayOffset(1, 20),
+    description: 'Cab & Airport Commute',
+    merchant: 'Uber India',
+    category: 'Transport',
+    amount: 9100,
+    type: 'expense',
+    accountName: 'SBI Everyday Checking',
+    workspace: 'personal',
+    status: 'cleared',
+  },
+  {
+    id: 'tx-119',
+    date: monthDayOffset(1, 22),
+    description: 'Streaming & Live Comedy',
+    merchant: 'BookMyShow',
+    category: 'Entertainment',
+    amount: 6400,
+    type: 'expense',
+    accountName: 'HDFC Millennia Credit Card',
+    workspace: 'personal',
+    status: 'cleared',
+  },
+  // Two months ago Personal entries for quarterly/yearly trends
+  {
+    id: 'tx-120',
+    date: monthDayOffset(2, 1),
+    description: 'Monthly Salary Credit',
+    merchant: 'TechNova Systems Pvt Ltd',
+    category: 'Salary',
+    amount: 105000,
+    type: 'income',
+    accountName: 'HDFC Salary Account',
+    workspace: 'personal',
+    status: 'cleared',
+  },
+  {
+    id: 'tx-121',
+    date: monthDayOffset(2, 6),
+    description: 'Apartment Rent Transfer',
+    merchant: 'Prestige Residency',
+    category: 'Bills & Utilities',
+    amount: 24000,
+    type: 'expense',
+    accountName: 'HDFC Salary Account',
+    workspace: 'personal',
+    status: 'cleared',
+  },
+  {
+    id: 'tx-122',
+    date: monthDayOffset(2, 15),
+    description: 'Groceries & Dining Out',
+    merchant: 'Blinkit & Zomato',
+    category: 'Food',
+    amount: 13900,
+    type: 'expense',
+    accountName: 'SBI Everyday Checking',
+    workspace: 'personal',
+    status: 'cleared',
+  },
+  {
+    id: 'tx-123',
+    date: monthDayOffset(2, 21),
+    description: 'Annual Dental Checkup',
+    merchant: 'Clove Dental',
+    category: 'Others',
+    amount: 6800,
+    type: 'expense',
+    accountName: 'HDFC Salary Account',
+    workspace: 'personal',
+    status: 'cleared',
+  },
+  // Business-tagged entries (strictly excluded from Personal Finance reports)
   {
     id: 'tx-111',
-    date: '2025-02-24',
+    date: thisMonthDay(20),
     description: 'Client Milestone Invoice #INV-204',
     merchant: 'Vanguard Retail Co.',
     category: 'Business',
@@ -267,7 +440,7 @@ export const DEMO_TRANSACTIONS: Transaction[] = [
   },
   {
     id: 'tx-112',
-    date: '2025-02-18',
+    date: thisMonthDay(17),
     description: 'Cloud Infrastructure Hosting',
     merchant: 'AWS Asia Pacific',
     category: 'Bills & Utilities',
@@ -283,7 +456,7 @@ export const DEMO_BUDGETS: BudgetItem[] = [
   {
     id: 'bdg-1',
     category: 'Food',
-    month: '2025-02',
+    month: currentMonthKey(),
     monthlyLimit: 18000,
     spent: 14800,
     previousMonthSpent: 15200,
@@ -291,7 +464,7 @@ export const DEMO_BUDGETS: BudgetItem[] = [
   {
     id: 'bdg-2',
     category: 'Shopping',
-    month: '2025-02',
+    month: currentMonthKey(),
     monthlyLimit: 14000,
     spent: 15449,
     previousMonthSpent: 11800,
@@ -299,7 +472,7 @@ export const DEMO_BUDGETS: BudgetItem[] = [
   {
     id: 'bdg-3',
     category: 'Transport',
-    month: '2025-02',
+    month: currentMonthKey(),
     monthlyLimit: 10000,
     spent: 8650,
     previousMonthSpent: 9100,
@@ -307,7 +480,7 @@ export const DEMO_BUDGETS: BudgetItem[] = [
   {
     id: 'bdg-4',
     category: 'Bills & Utilities',
-    month: '2025-02',
+    month: currentMonthKey(),
     monthlyLimit: 30000,
     spent: 26450,
     previousMonthSpent: 26100,
@@ -315,7 +488,7 @@ export const DEMO_BUDGETS: BudgetItem[] = [
   {
     id: 'bdg-5',
     category: 'Entertainment',
-    month: '2025-02',
+    month: currentMonthKey(),
     monthlyLimit: 8000,
     spent: 7200,
     previousMonthSpent: 6400,
@@ -323,7 +496,7 @@ export const DEMO_BUDGETS: BudgetItem[] = [
   {
     id: 'bdg-6',
     category: 'Others',
-    month: '2025-02',
+    month: currentMonthKey(),
     monthlyLimit: 12000,
     spent: 9450,
     previousMonthSpent: 8900,
@@ -336,7 +509,7 @@ export const DEMO_GOALS: SavingsGoal[] = [
     title: 'Dream Trip to Goa',
     targetAmount: 100000,
     currentAmount: 68000,
-    deadline: '2025-07-15',
+    deadline: isoOffset(120),
     category: 'travel',
     featured: true,
     monthlyContribution: 8000,
@@ -346,7 +519,7 @@ export const DEMO_GOALS: SavingsGoal[] = [
     title: 'New Laptop',
     targetAmount: 80000,
     currentAmount: 32000,
-    deadline: '2025-09-01',
+    deadline: isoOffset(180),
     category: 'tech',
     monthlyContribution: 6000,
   },
@@ -355,7 +528,7 @@ export const DEMO_GOALS: SavingsGoal[] = [
     title: 'Emergency Reserve',
     targetAmount: 500000,
     currentAmount: 385000,
-    deadline: '2025-12-31',
+    deadline: isoOffset(300),
     category: 'emergency',
     monthlyContribution: 15000,
   },
@@ -364,7 +537,7 @@ export const DEMO_GOALS: SavingsGoal[] = [
     title: 'Business Expansion',
     targetAmount: 200000,
     currentAmount: 50000,
-    deadline: '2026-03-31',
+    deadline: isoOffset(365),
     category: 'business',
     monthlyContribution: 12000,
   },
@@ -377,7 +550,7 @@ export const DEMO_BILLS: BillReminder[] = [
     category: 'Electricity',
     provider: 'BESCOM Power',
     amount: 2450,
-    dueDate: '2025-03-02',
+    dueDate: isoOffset(2),
     dueLabel: 'Due in 2 days',
     status: 'due_soon',
     autopay: true,
@@ -388,7 +561,7 @@ export const DEMO_BILLS: BillReminder[] = [
     category: 'Internet',
     provider: 'ACT Fibernet 300Mbps',
     amount: 1199,
-    dueDate: '2025-03-04',
+    dueDate: isoOffset(4),
     dueLabel: 'Due in 4 days',
     status: 'upcoming',
     autopay: true,
@@ -399,8 +572,8 @@ export const DEMO_BILLS: BillReminder[] = [
     category: 'Rent',
     provider: 'Prestige Residency',
     amount: 24000,
-    dueDate: '2025-03-05',
-    dueLabel: 'Due Mar 5',
+    dueDate: isoOffset(5),
+    dueLabel: 'Due in 5 days',
     status: 'upcoming',
     autopay: false,
   },
@@ -410,7 +583,7 @@ export const DEMO_BILLS: BillReminder[] = [
     category: 'Credit Card',
     provider: 'HDFC Millennia',
     amount: 18420,
-    dueDate: '2025-03-06',
+    dueDate: isoOffset(6),
     dueLabel: 'Due in 6 days',
     status: 'due_soon',
     autopay: false,
@@ -421,8 +594,8 @@ export const DEMO_BILLS: BillReminder[] = [
     category: 'Other',
     provider: 'Apple One / Spotify',
     amount: 1299,
-    dueDate: '2025-03-11',
-    dueLabel: 'Due Mar 11',
+    dueDate: isoOffset(11),
+    dueLabel: 'Due in 11 days',
     status: 'upcoming',
     autopay: true,
   },
@@ -431,28 +604,28 @@ export const DEMO_BILLS: BillReminder[] = [
 export const DEMO_INVOICES: BusinessInvoice[] = [
   {
     id: 'inv-1',
-    invoiceNumber: 'INV-2025-204',
+    invoiceNumber: 'INV-2026-204',
     clientName: 'Vanguard Retail Co.',
-    issueDate: '2025-02-10',
-    dueDate: '2025-02-24',
+    issueDate: isoOffset(-18),
+    dueDate: isoOffset(-4),
     amount: 85000,
     status: 'paid',
   },
   {
     id: 'inv-2',
-    invoiceNumber: 'INV-2025-205',
+    invoiceNumber: 'INV-2026-205',
     clientName: 'Nexa Mobility Pvt Ltd',
-    issueDate: '2025-02-18',
-    dueDate: '2025-03-05',
+    issueDate: isoOffset(-10),
+    dueDate: isoOffset(6),
     amount: 62500,
     status: 'sent',
   },
   {
     id: 'inv-3',
-    invoiceNumber: 'INV-2025-201',
+    invoiceNumber: 'INV-2026-201',
     clientName: 'Orbit Logistics',
-    issueDate: '2025-01-25',
-    dueDate: '2025-02-15',
+    issueDate: isoOffset(-34),
+    dueDate: isoOffset(-12),
     amount: 44000,
     status: 'overdue',
   },

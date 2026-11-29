@@ -39,12 +39,16 @@ import {
   createVendorApiSchema,
   createWorkspaceApiSchema,
   dateRangeQuerySchema,
+  exportReportQuerySchema,
   forgotPasswordSchema,
   inviteMemberSchema,
   listTransactionsQuerySchema,
   loginApiSchema,
   payBillApiSchema,
+  profitLossQuerySchema,
   registerApiSchema,
+  renderExportBodySchema,
+  reportFilterQuerySchema,
   resetPasswordSchema,
   switchWorkspaceSchema,
   updateAccountApiSchema,
@@ -52,10 +56,14 @@ import {
   updateBillApiSchema,
   updateBudgetApiSchema,
   updateBusinessApiSchema,
+  updateCustomerApiSchema,
   updateGoalApiSchema,
+  updateInvoiceApiSchema,
   updateLiabilityApiSchema,
+  updateProductApiSchema,
   updateProfileSchema,
   updateTransactionApiSchema,
+  updateVendorApiSchema,
   verifyEmailSchema,
 } from '../validators/apiValidators';
 
@@ -484,11 +492,18 @@ v1Router.use('/businesses', businessesRouter);
 const customersRouter = Router();
 customersRouter.use(requireAuth, requireWorkspaceAccess(), requireBusinessWorkspace);
 customersRouter.get('/', asyncHandler(businessCtrl.listCustomers));
+customersRouter.get('/:id/history', asyncHandler(businessCtrl.getCustomerHistory));
 customersRouter.post(
   '/',
   requireWorkspaceAccess([...ACCOUNTING_WRITE_ROLES]),
   validateBody(createCustomerApiSchema),
   asyncHandler(businessCtrl.createCustomer)
+);
+customersRouter.patch(
+  '/:id',
+  requireWorkspaceAccess([...ACCOUNTING_WRITE_ROLES]),
+  validateBody(updateCustomerApiSchema),
+  asyncHandler(businessCtrl.updateCustomer)
 );
 v1Router.use('/customers', customersRouter);
 
@@ -498,11 +513,18 @@ v1Router.use('/customers', customersRouter);
 const vendorsRouter = Router();
 vendorsRouter.use(requireAuth, requireWorkspaceAccess(), requireBusinessWorkspace);
 vendorsRouter.get('/', asyncHandler(businessCtrl.listVendors));
+vendorsRouter.get('/:id/history', asyncHandler(businessCtrl.getVendorHistory));
 vendorsRouter.post(
   '/',
   requireWorkspaceAccess([...ACCOUNTING_WRITE_ROLES]),
   validateBody(createVendorApiSchema),
   asyncHandler(businessCtrl.createVendor)
+);
+vendorsRouter.patch(
+  '/:id',
+  requireWorkspaceAccess([...ACCOUNTING_WRITE_ROLES]),
+  validateBody(updateVendorApiSchema),
+  asyncHandler(businessCtrl.updateVendor)
 );
 v1Router.use('/vendors', vendorsRouter);
 
@@ -518,6 +540,12 @@ productsRouter.post(
   validateBody(createProductApiSchema),
   asyncHandler(businessCtrl.createProduct)
 );
+productsRouter.patch(
+  '/:id',
+  requireWorkspaceAccess([...ADMIN_WRITE_ROLES]),
+  validateBody(updateProductApiSchema),
+  asyncHandler(businessCtrl.updateProduct)
+);
 v1Router.use('/products', productsRouter);
 
 /* ============================================================================
@@ -526,11 +554,18 @@ v1Router.use('/products', productsRouter);
 const invoicesRouter = Router();
 invoicesRouter.use(requireAuth, requireWorkspaceAccess(), requireBusinessWorkspace);
 invoicesRouter.get('/', asyncHandler(businessCtrl.listInvoices));
+invoicesRouter.get('/:id', asyncHandler(businessCtrl.getInvoiceById));
 invoicesRouter.post(
   '/',
   requireWorkspaceAccess([...ACCOUNTING_WRITE_ROLES]),
   validateBody(createInvoiceApiSchema),
   asyncHandler(businessCtrl.createInvoice)
+);
+invoicesRouter.patch(
+  '/:id',
+  requireWorkspaceAccess([...ACCOUNTING_WRITE_ROLES]),
+  validateBody(updateInvoiceApiSchema),
+  asyncHandler(businessCtrl.updateInvoice)
 );
 v1Router.use('/invoices', invoicesRouter);
 
@@ -592,14 +627,66 @@ analyticsRouter.get(
 v1Router.use('/analytics', analyticsRouter);
 
 /* ============================================================================
- * 18. /reports
+ * 18. /reports (Strictly Separated Personal & Business Reporting + Branded Exports)
  * ========================================================================== */
 const reportsRouter = Router();
+
+// Verified ExcelJS / PDF / CSV binary renderer for validated FinTrack report payloads
+reportsRouter.post(
+  '/render-export',
+  validateBody(renderExportBodySchema),
+  asyncHandler(businessCtrl.renderReportExport)
+);
+
+// Authenticated workspace-scoped routes below
 reportsRouter.use(requireAuth, requireWorkspaceAccess());
+
+// Personal Finance Reports & Analytics (Personal Workspace ONLY)
+reportsRouter.get(
+  '/personal/analytics',
+  requirePersonalWorkspace,
+  validateQuery(reportFilterQuerySchema),
+  asyncHandler(businessCtrl.getPersonalAnalytics)
+);
+reportsRouter.get(
+  '/personal/:reportType',
+  requirePersonalWorkspace,
+  validateQuery(reportFilterQuerySchema),
+  asyncHandler(businessCtrl.getPersonalReport)
+);
+
+// Business Finance Reports & Analytics (Authorized Business Workspace ONLY)
+reportsRouter.get(
+  '/business/analytics',
+  requireBusinessWorkspace,
+  validateQuery(reportFilterQuerySchema),
+  asyncHandler(businessCtrl.getBusinessAnalytics)
+);
+reportsRouter.get(
+  '/business/:reportType',
+  requireBusinessWorkspace,
+  validateQuery(reportFilterQuerySchema),
+  asyncHandler(businessCtrl.getBusinessReport)
+);
+
+// Branded PDF / ExcelJS (.xlsx) / CSV direct database export
+reportsRouter.get(
+  '/export',
+  validateQuery(exportReportQuerySchema),
+  asyncHandler(businessCtrl.exportWorkspaceReport)
+);
+
+// Legacy Business convenience routes (kept for backwards compatibility)
 reportsRouter.get(
   '/profit-loss',
-  validateQuery(dateRangeQuerySchema),
+  validateQuery(profitLossQuerySchema),
   asyncHandler(businessCtrl.getProfitLossReport)
+);
+reportsRouter.get(
+  '/cash-flow',
+  requireBusinessWorkspace,
+  validateQuery(dateRangeQuerySchema),
+  asyncHandler(businessCtrl.getCashFlowReport)
 );
 reportsRouter.get(
   '/tax-gst',

@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   ArrowDownLeft,
+  ArrowLeftRight,
   ArrowRight,
   ArrowUpRight,
   CheckCircle2,
@@ -19,7 +20,8 @@ import { Progress } from '../ui/progress';
  * Card 8: Pending Invoices (strictly activeBusiness.invoices)
  */
 export function PendingInvoicesCard() {
-  const { activeBusiness, markCompanyInvoicePaid, setAddInvoiceOpen, navigate } = useFinanceStore();
+  const { activeBusiness, setRecordingPaymentInvoiceId, setAddInvoiceOpen, navigate } =
+    useFinanceStore();
 
   const openInvoices = useMemo(
     () => activeBusiness.invoices.filter((i) => i.status !== 'paid'),
@@ -27,7 +29,7 @@ export function PendingInvoicesCard() {
   );
 
   const openTotal = useMemo(
-    () => openInvoices.reduce((sum, inv) => sum + inv.amount, 0),
+    () => openInvoices.reduce((sum, inv) => sum + inv.balanceDue, 0),
     [openInvoices]
   );
 
@@ -87,7 +89,14 @@ export function PendingInvoicesCard() {
                   ? 'text-emerald-600 dark:text-emerald-400'
                   : inv.status === 'overdue'
                     ? 'text-rose-600 dark:text-rose-400'
-                    : 'text-sky-600 dark:text-cyan-400';
+                    : inv.status === 'partially_paid'
+                      ? 'text-amber-600 dark:text-amber-300'
+                      : 'text-sky-600 dark:text-cyan-400';
+
+              const statusLabel =
+                inv.status === 'partially_paid'
+                  ? 'Partially Paid'
+                  : inv.status.charAt(0).toUpperCase() + inv.status.slice(1);
 
               return (
                 <div
@@ -105,9 +114,10 @@ export function PendingInvoicesCard() {
                     </div>
                     <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
                       {inv.dueLabel} ·{' '}
-                      <span className={`font-semibold capitalize ${statusColor}`}>
-                        {inv.status}
-                      </span>
+                      <span className={`font-semibold ${statusColor}`}>{statusLabel}</span>
+                      {inv.status === 'partially_paid'
+                        ? ` · Due ${formatINR(inv.balanceDue)}`
+                        : ''}
                     </p>
                   </div>
 
@@ -125,9 +135,9 @@ export function PendingInvoicesCard() {
                         type="button"
                         size="sm"
                         variant="secondary"
-                        onClick={() => markCompanyInvoicePaid(inv.id)}
+                        onClick={() => setRecordingPaymentInvoiceId(inv.id)}
                       >
-                        Mark Paid
+                        Record Payment
                       </Button>
                     )}
                   </div>
@@ -331,6 +341,7 @@ export function RecentBusinessTransactionsCard() {
                 </tr>
               ) : (
                 filtered.map((tx) => {
+                  const isTransfer = tx.type === 'transfer' || tx.isInternalTransfer;
                   const isIncome = tx.type === 'income';
                   return (
                     <tr
@@ -341,12 +352,16 @@ export function RecentBusinessTransactionsCard() {
                         <div className="flex items-center gap-2.5">
                           <span
                             className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${
-                              isIncome
-                                ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-                                : 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                              isTransfer
+                                ? 'bg-cyan-500/15 text-cyan-600 dark:text-cyan-400'
+                                : isIncome
+                                  ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                                  : 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
                             }`}
                           >
-                            {isIncome ? (
+                            {isTransfer ? (
+                              <ArrowLeftRight className="h-3.5 w-3.5" />
+                            ) : isIncome ? (
                               <ArrowUpRight className="h-3.5 w-3.5" />
                             ) : (
                               <ArrowDownLeft className="h-3.5 w-3.5" />
@@ -370,12 +385,16 @@ export function RecentBusinessTransactionsCard() {
                       </td>
                       <td
                         className={`py-2.5 text-right font-mono text-sm font-semibold tabular-nums whitespace-nowrap ${
-                          isIncome
-                            ? 'text-emerald-600 dark:text-emerald-400'
-                            : 'text-rose-600 dark:text-rose-400'
+                          isTransfer
+                            ? 'text-cyan-600 dark:text-cyan-400'
+                            : isIncome
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'text-rose-600 dark:text-rose-400'
                         }`}
                       >
-                        {formatINR(isIncome ? tx.amount : -tx.amount, { showSign: true })}
+                        {isTransfer
+                          ? formatINR(tx.amount)
+                          : formatINR(isIncome ? tx.amount : -tx.amount, { showSign: true })}
                       </td>
                     </tr>
                   );

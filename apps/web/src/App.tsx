@@ -15,10 +15,10 @@ import {
 import { BillsPage } from './pages/BillsPage';
 import { BudgetsPage } from './pages/BudgetsPage';
 import {
-  AnalyticsPage,
   ContactsDirectoryPage,
   InvoicesPage,
 } from './pages/BusinessPages';
+import { PersonalReportsSuitePage } from './pages/reports/PersonalReportsSuitePage';
 import { BusinessDashboardPage } from './pages/BusinessDashboardPage';
 import {
   BusinessAccountsPage,
@@ -124,7 +124,7 @@ function FinTrackRouter() {
       case '/vendors':
         return <ContactsDirectoryPage role="vendor" />;
       case '/analytics':
-        return <AnalyticsPage />;
+        return <PersonalReportsSuitePage defaultTab="analytics" />;
       case '/ai-assistant':
         return <AiAssistantPage />;
       case '/cash-flow':

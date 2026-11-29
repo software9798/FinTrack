@@ -80,6 +80,13 @@ enum BudgetPeriod {
   YEARLY
 }
 
+enum BudgetScope {
+  DEPARTMENT
+  OPERATING
+  PROJECT
+  REVENUE_TARGET
+}
+
 enum GoalStatus {
   ACTIVE
   COMPLETED
@@ -117,6 +124,11 @@ enum BillStatus {
   OVERDUE
   PAID
   CANCELLED
+}
+
+enum BillEntryType {
+  VENDOR_BILL
+  PURCHASE
 }
 
 enum ProductItemType {
@@ -472,8 +484,10 @@ model TransactionAttachment {
 model Budget {
   id                BigInt       @id @default(autoincrement()) @db.UnsignedBigInt
   workspaceId       BigInt       @map("workspace_id") @db.UnsignedBigInt
-  categoryId        BigInt       @map("category_id") @db.UnsignedBigInt
+  categoryId        BigInt?      @map("category_id") @db.UnsignedBigInt
   name              String       @db.VarChar(120)
+  scope             BudgetScope  @default(OPERATING)
+  scopeLabel        String?      @map("scope_label") @db.VarChar(120)
   periodType        BudgetPeriod @default(MONTHLY) @map("period_type")
   periodStart       DateTime     @map("period_start") @db.Date
   periodEnd         DateTime     @map("period_end") @db.Date
@@ -484,10 +498,10 @@ model Budget {
   updatedAt         DateTime     @updatedAt @map("updated_at")
 
   workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  category  Category  @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  category  Category? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
 
-  @@unique([workspaceId, categoryId, periodStart, periodEnd])
-  @@index([workspaceId, periodStart, periodEnd])
+  @@index([workspaceId, scope, periodStart, periodEnd])
+  @@index([workspaceId, categoryId])
   @@map("budgets")
 }
 
@@ -561,6 +575,8 @@ model Bill {
   vendorId     BigInt?        @map("vendor_id") @db.UnsignedBigInt
   categoryId   BigInt?        @map("category_id") @db.UnsignedBigInt
   accountId    BigInt?        @map("account_id") @db.UnsignedBigInt
+  entryType    BillEntryType  @default(VENDOR_BILL) @map("entry_type")
+  referenceNo  String?        @map("reference_no") @db.VarChar(64)
   title        String         @db.VarChar(140)
   providerName String         @map("provider_name") @db.VarChar(120)
   amount       Decimal        @db.Decimal(19, 4)
@@ -583,6 +599,7 @@ model Bill {
   receiptDocuments ReceiptDocument[]
 
   @@index([workspaceId, status, dueDate])
+  @@index([workspaceId, entryType])
   @@map("bills")
 }
 
@@ -595,9 +612,12 @@ model Business {
   workspaceId          BigInt    @unique @map("workspace_id") @db.UnsignedBigInt
   legalName            String    @map("legal_name") @db.VarChar(160)
   displayName          String    @map("display_name") @db.VarChar(120)
+  businessType         String    @default("Private Limited") @map("business_type") @db.VarChar(64)
   industry             String    @db.VarChar(80)
   taxId                String?   @map("tax_id") @db.VarChar(64)
   registrationNumber   String?   @map("registration_number") @db.VarChar(64)
+  contactEmail         String?   @map("contact_email") @db.VarChar(191)
+  contactPhone         String?   @map("contact_phone") @db.VarChar(32)
   baseCurrency         String    @default("INR") @map("base_currency") @db.Char(3)
   fiscalYearStartMonth Int       @default(4) @map("fiscal_year_start_month")
   addressLine1         String?   @map("address_line1") @db.VarChar(255)

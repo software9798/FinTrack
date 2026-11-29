@@ -19,14 +19,15 @@ export async function listBudgets(workspaceId: bigint) {
     orderBy: [{ periodStart: 'desc' }, { id: 'desc' }],
   });
 
-  // Compute live non-transfer EXPENSE spend per budget period
+  // Compute live non-transfer EXPENSE spend (or INCOME for REVENUE_TARGET) per budget period
   const enriched = await Promise.all(
     budgets.map(async (b) => {
+      const isRevenueTarget = b.scope === 'REVENUE_TARGET';
       const agg = await prisma.transaction.aggregate({
         where: {
           workspaceId,
-          categoryId: b.categoryId,
-          type: 'EXPENSE',
+          ...(b.categoryId ? { categoryId: b.categoryId } : {}),
+          type: isRevenueTarget ? 'INCOME' : 'EXPENSE',
           isInternalTransfer: false,
           status: { not: 'VOID' },
           transactionDate: { gte: b.periodStart, lte: b.periodEnd },
@@ -39,6 +40,7 @@ export async function listBudgets(workspaceId: bigint) {
       return {
         ...b,
         ...metrics,
+        actualAmount: spent,
       };
     })
   );
@@ -49,8 +51,10 @@ export async function listBudgets(workspaceId: bigint) {
 export async function createBudget(
   workspaceId: bigint,
   input: {
-    categoryId: bigint;
+    categoryId?: bigint;
     name: string;
+    scope?: 'DEPARTMENT' | 'OPERATING' | 'PROJECT' | 'REVENUE_TARGET';
+    scopeLabel?: string;
     periodType: 'MONTHLY' | 'QUARTERLY' | 'YEARLY';
     periodStart: Date;
     periodEnd: Date;
@@ -63,16 +67,20 @@ export async function createBudget(
   if (input.periodEnd.getTime() < input.periodStart.getTime()) {
     throw new BadRequestError('Budget periodEnd must be on or after periodStart.');
   }
-  const cat = await prisma.category.findFirst({
-    where: { id: input.categoryId, workspaceId },
-  });
-  if (!cat) throw new BadRequestError('Category does not belong to this workspace.');
+  if (input.categoryId) {
+    const cat = await prisma.category.findFirst({
+      where: { id: input.categoryId, workspaceId },
+    });
+    if (!cat) throw new BadRequestError('Category does not belong to this workspace.');
+  }
 
   return prisma.budget.create({
     data: {
       workspaceId,
       categoryId: input.categoryId,
       name: input.name,
+      scope: input.scope ?? 'OPERATING',
+      scopeLabel: input.scopeLabel,
       periodType: input.periodType,
       periodStart: input.periodStart,
       periodEnd: input.periodEnd,
@@ -89,6 +97,9 @@ export async function updateBudget(
   budgetId: bigint,
   patch: {
     name?: string;
+    scope?: 'DEPARTMENT' | 'OPERATING' | 'PROJECT' | 'REVENUE_TARGET';
+    scopeLabel?: string | null;
+    categoryId?: bigint | null;
     limitAmount?: number;
     alertThresholdPct?: number;
     periodStart?: Date;
@@ -101,6 +112,13 @@ export async function updateBudget(
   });
   if (!existing) throw new NotFoundError('Budget not found in this workspace.');
 
+  if (patch.categoryId) {
+    const cat = await prisma.category.findFirst({
+      where: { id: patch.categoryId, workspaceId },
+    });
+    if (!cat) throw new BadRequestError('Category does not belong to this workspace.');
+  }
+
   const nextStart = patch.periodStart ?? existing.periodStart;
   const nextEnd = patch.periodEnd ?? existing.periodEnd;
   if (nextEnd.getTime() < nextStart.getTime()) {
@@ -111,6 +129,9 @@ export async function updateBudget(
     where: { id: existing.id },
     data: {
       ...(patch.name !== undefined ? { name: patch.name } : {}),
+      ...(patch.scope !== undefined ? { scope: patch.scope } : {}),
+      ...(patch.scopeLabel !== undefined ? { scopeLabel: patch.scopeLabel } : {}),
+      ...(patch.categoryId !== undefined ? { categoryId: patch.categoryId } : {}),
       ...(patch.limitAmount !== undefined ? { limitAmount: roundMoney4(patch.limitAmount) } : {}),
       ...(patch.alertThresholdPct !== undefined
         ? { alertThresholdPct: patch.alertThresholdPct }
@@ -532,6 +553,8 @@ export async function createBill(
     vendorId?: bigint;
     categoryId?: bigint;
     accountId?: bigint;
+    entryType?: 'VENDOR_BILL' | 'PURCHASE';
+    referenceNo?: string;
     title: string;
     providerName: string;
     amount: number;
@@ -543,6 +566,12 @@ export async function createBill(
   }
 ) {
   const prisma = getPrismaClient();
+  if (input.vendorId) {
+    const vendor = await prisma.vendor.findFirst({
+      where: { id: input.vendorId, workspaceId },
+    });
+    if (!vendor) throw new BadRequestError('Vendor does not belong to this business workspace.');
+  }
   const initialStatus = classifyBillStatus(input.dueDate, null, 'UPCOMING');
   return prisma.bill.create({
     data: {
@@ -550,6 +579,8 @@ export async function createBill(
       vendorId: input.vendorId,
       categoryId: input.categoryId,
       accountId: input.accountId,
+      entryType: input.entryType ?? 'VENDOR_BILL',
+      referenceNo: input.referenceNo,
       title: input.title,
       providerName: input.providerName,
       amount: roundMoney4(input.amount),
@@ -560,6 +591,9 @@ export async function createBill(
       autopay: input.autopay,
       notes: input.notes,
     },
+    include: {
+      vendor: { select: { id: true, name: true, companyName: true } },
+    },
   });
 }
 
@@ -567,6 +601,8 @@ export async function updateBill(
   workspaceId: bigint,
   billId: bigint,
   patch: {
+    entryType?: 'VENDOR_BILL' | 'PURCHASE';
+    referenceNo?: string | null;
     title?: string;
     providerName?: string;
     amount?: number;
@@ -594,6 +630,8 @@ export async function updateBill(
   return prisma.bill.update({
     where: { id: existing.id },
     data: {
+      ...(patch.entryType !== undefined ? { entryType: patch.entryType } : {}),
+      ...(patch.referenceNo !== undefined ? { referenceNo: patch.referenceNo } : {}),
       ...(patch.title !== undefined ? { title: patch.title } : {}),
       ...(patch.providerName !== undefined ? { providerName: patch.providerName } : {}),
       ...(patch.amount !== undefined ? { amount: roundMoney4(patch.amount) } : {}),

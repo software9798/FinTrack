@@ -49,7 +49,8 @@ export function BusinessDashboardPage() {
               </span>
             </div>
             <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-              Business Finance Dashboard · {activeBusiness.industry} · GSTIN {activeBusiness.gstin} · Sample Data
+              Business Finance Dashboard · {activeBusiness.industry}
+              {activeBusiness.gstin ? ` · GSTIN ${activeBusiness.gstin}` : ''} · {activeBusiness.currency}
             </p>
           </div>
         </div>
@@ -59,7 +60,7 @@ export function BusinessDashboardPage() {
           <div
             role="group"
             aria-label="Business dashboard date range"
-            className="inline-flex flex-wrap items-center gap-0.5 rounded-xl border border-slate-200 bg-white p-1 dark:border-violet-400/20 dark:bg-[#101533]"
+            className="inline-flex shrink-0 flex-nowrap items-center gap-0.5 rounded-xl border border-slate-200 bg-white p-1 dark:border-violet-400/20 dark:bg-[#101533]"
           >
             <Calendar className="ml-1.5 mr-1 hidden h-3.5 w-3.5 text-slate-400 sm:block" />
             {DATE_FILTERS.map((item) => {

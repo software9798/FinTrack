@@ -48,6 +48,7 @@ import {
   AddBusinessDialog,
   AddBusinessTransactionDialog,
   AddInvoiceDialog,
+  RecordInvoicePaymentDialog,
 } from '../modals/BusinessModals';
 
 interface NavItem {
@@ -601,14 +602,18 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                                 </span>
                                 <span
                                   className={`font-mono font-semibold tabular-nums ${
-                                    tx.type === 'income'
-                                      ? 'text-emerald-600 dark:text-emerald-400'
-                                      : 'text-rose-600 dark:text-rose-400'
+                                    tx.type === 'transfer' || tx.isInternalTransfer
+                                      ? 'text-cyan-600 dark:text-cyan-400'
+                                      : tx.type === 'income'
+                                        ? 'text-emerald-600 dark:text-emerald-400'
+                                        : 'text-rose-600 dark:text-rose-400'
                                   }`}
                                 >
-                                  {formatINR(tx.type === 'income' ? tx.amount : -tx.amount, {
-                                    showSign: true,
-                                  })}
+                                  {tx.type === 'transfer' || tx.isInternalTransfer
+                                    ? formatINR(tx.amount)
+                                    : formatINR(tx.type === 'income' ? tx.amount : -tx.amount, {
+                                        showSign: true,
+                                      })}
                                 </span>
                               </button>
                             ))}
@@ -911,6 +916,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         onOpenChange={setAddBusinessTxOpen}
       />
       <AddInvoiceDialog open={isAddInvoiceOpen} onOpenChange={setAddInvoiceOpen} />
+      <RecordInvoicePaymentDialog />
     </div>
   );
 }

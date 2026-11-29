@@ -2,8 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   classifyBillStatus,
+  classifyInvoiceStatus,
   computeAccountBalanceDelta,
   computeBudgetUtilization,
+  computeBusinessProfitAndLoss,
+  computeInvoicePaymentTransition,
   computeInvoiceTotals,
   computePersonalNetWorth,
   computeTransactionEditAccountDeltas,
@@ -193,3 +196,63 @@ test('parseBigIntId and serializeForJson safely handle BIGINT primary keys', () 
   assert.equal(serialized.id, '9007199254740993');
   assert.equal(serialized.nested[0].workspaceId, '7');
 });
+
+test('classifyInvoiceStatus and computeInvoicePaymentTransition enforce payment-backed settlement & overpayment guards', () => {
+  const now = new Date('2026-11-28T12:00:00.000Z');
+  assert.equal(classifyInvoiceStatus('SENT', 10000, 0, new Date('2026-11-20'), now), 'OVERDUE');
+  assert.equal(
+    classifyInvoiceStatus('SENT', 10000, 4000, new Date('2026-12-15'), now),
+    'PARTIALLY_PAID'
+  );
+
+  const partial = computeInvoicePaymentTransition(
+    { status: 'SENT', totalAmount: 10000, amountPaid: 0 },
+    3500.25
+  );
+  assert.equal(partial.nextPaid, 3500.25);
+  assert.equal(partial.nextDue, 6499.75);
+  assert.equal(partial.nextStatus, 'PARTIALLY_PAID');
+
+  const settled = computeInvoicePaymentTransition(
+    { status: 'PARTIALLY_PAID', totalAmount: 10000, amountPaid: 3500.25 },
+    6499.75
+  );
+  assert.equal(settled.nextPaid, 10000);
+  assert.equal(settled.nextDue, 0);
+  assert.equal(settled.nextStatus, 'PAID');
+
+  assert.throws(
+    () =>
+      computeInvoicePaymentTransition(
+        { status: 'PARTIALLY_PAID', totalAmount: 10000, amountPaid: 3500.25 },
+        7000
+      ),
+    /exceeds/i
+  );
+
+  assert.throws(
+    () =>
+      computeInvoicePaymentTransition(
+        { status: 'PAID', totalAmount: 10000, amountPaid: 10000 },
+        100
+      ),
+    /already fully paid/i
+  );
+});
+
+test('computeBusinessProfitAndLoss calculates operating profit, adjustments, net profit, and definitions', () => {
+  const report = computeBusinessProfitAndLoss(500000, 300000, {
+    depreciation: 15000,
+    taxProvision: 40000,
+    otherIncome: 10000,
+    otherExpense: 5000,
+  });
+
+  assert.equal(report.operatingProfit, 200000);
+  assert.equal(report.adjustments.netAdjustments, -50000);
+  assert.equal(report.netProfit, 150000);
+  assert.equal(report.operatingMarginPct, 40);
+  assert.equal(report.netMarginPct, 30);
+  assert.ok(report.definitions.netProfit.includes('Revenue - Expenses + Net Adjustments'));
+});
+

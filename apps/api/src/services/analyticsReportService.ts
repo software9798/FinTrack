@@ -1,8 +1,10 @@
 import { getPrismaClient } from '../config/database';
 import {
+  computeBusinessProfitAndLoss,
   computeWorkspaceCashflowSummary,
   roundMoney4,
   toMoneyNumber,
+  type ProfitLossAdjustments,
 } from '../utils/ledgerMath';
 
 export async function getWorkspaceAnalytics(
@@ -48,7 +50,7 @@ export async function getWorkspaceAnalytics(
       }),
     ]);
 
-  // Internal transfers are excluded by computeWorkspaceCashflowSummary
+  // Internal transfers are strictly excluded by computeWorkspaceCashflowSummary
   const cashflow = computeWorkspaceCashflowSummary(
     transactions.map((t) => ({
       type: t.type,
@@ -69,15 +71,30 @@ export async function getWorkspaceAnalytics(
   );
   const netWorth = roundMoney4(totalAssets - totalLiabilities);
 
-  // Category expense breakdown (strictly non-transfer expenses)
-  const categoryTotals = new Map<string, number>();
+  // Category revenue & expense breakdowns (strictly non-transfer)
+  const revenueCategoryTotals = new Map<string, number>();
+  const expenseCategoryTotals = new Map<string, number>();
   for (const tx of transactions) {
-    if (tx.status === 'VOID' || tx.isInternalTransfer || tx.type !== 'EXPENSE') continue;
+    if (tx.status === 'VOID' || tx.isInternalTransfer) continue;
     const label = tx.category?.name ?? 'Uncategorized';
-    categoryTotals.set(label, roundMoney4((categoryTotals.get(label) ?? 0) + toMoneyNumber(tx.amount)));
+    const amt = toMoneyNumber(tx.amount);
+    if (tx.type === 'INCOME') {
+      revenueCategoryTotals.set(label, roundMoney4((revenueCategoryTotals.get(label) ?? 0) + amt));
+    } else if (tx.type === 'EXPENSE') {
+      expenseCategoryTotals.set(label, roundMoney4((expenseCategoryTotals.get(label) ?? 0) + amt));
+    }
   }
 
-  const expenseBreakdown = Array.from(categoryTotals.entries())
+  const revenueBreakdown = Array.from(revenueCategoryTotals.entries())
+    .map(([category, amount]) => ({
+      category,
+      amount,
+      percentage:
+        cashflow.totalIncome > 0 ? Math.round((amount / cashflow.totalIncome) * 100) : 0,
+    }))
+    .sort((a, b) => b.amount - a.amount);
+
+  const expenseBreakdown = Array.from(expenseCategoryTotals.entries())
     .map(([category, amount]) => ({
       category,
       amount,
@@ -104,6 +121,7 @@ export async function getWorkspaceAnalytics(
       pendingReceivables,
       upcomingPayables,
     },
+    revenueBreakdown,
     expenseBreakdown,
     insights,
     openAnomalies: anomalies,
@@ -112,14 +130,15 @@ export async function getWorkspaceAnalytics(
 
 export async function getProfitAndLossReport(
   workspaceId: bigint,
-  range: { from?: Date; to?: Date }
+  range: { from?: Date; to?: Date },
+  adjustments: ProfitLossAdjustments = {}
 ) {
   const analytics = await getWorkspaceAnalytics(workspaceId, range);
-  const grossProfit = analytics.cashflow.netCashflow;
-  const profitMarginPct =
-    analytics.cashflow.totalIncome > 0
-      ? Number(((grossProfit / analytics.cashflow.totalIncome) * 100).toFixed(2))
-      : 0;
+  const pnl = computeBusinessProfitAndLoss(
+    analytics.cashflow.totalIncome,
+    analytics.cashflow.totalExpenses,
+    adjustments
+  );
 
   return {
     reportType: 'PROFIT_AND_LOSS',
@@ -128,12 +147,50 @@ export async function getProfitAndLossReport(
       from: range.from?.toISOString() ?? null,
       to: range.to?.toISOString() ?? null,
     },
-    revenue: analytics.cashflow.totalIncome,
-    expenses: analytics.cashflow.totalExpenses,
-    netProfit: grossProfit,
-    profitMarginPct,
+    revenue: pnl.revenue,
+    expenses: pnl.expenses,
+    operatingProfit: pnl.operatingProfit,
+    adjustments: pnl.adjustments,
+    netProfit: pnl.netProfit,
+    profitMarginPct: pnl.netMarginPct,
+    operatingMarginPct: pnl.operatingMarginPct,
     excludedInternalTransferVolume: analytics.cashflow.internalTransferVolume,
+    revenueLines: analytics.revenueBreakdown,
     expenseLines: analytics.expenseBreakdown,
+    definitions: pnl.definitions,
+  };
+}
+
+export async function getBusinessCashFlowReport(
+  workspaceId: bigint,
+  range: { from?: Date; to?: Date }
+) {
+  const analytics = await getWorkspaceAnalytics(workspaceId, range);
+
+  const cashInflows = analytics.cashflow.totalIncome;
+  const cashOutflows = analytics.cashflow.totalExpenses;
+  const netCashFlow = roundMoney4(cashInflows - cashOutflows);
+  const currentCashBalance = analytics.balances.totalCashBalance;
+  const receivables = analytics.balances.pendingReceivables;
+  const payables = analytics.balances.upcomingPayables;
+  const projectedCashAfterSettlement = roundMoney4(currentCashBalance + receivables - payables);
+
+  return {
+    reportType: 'BUSINESS_CASH_FLOW',
+    workspaceId,
+    period: {
+      from: range.from?.toISOString() ?? null,
+      to: range.to?.toISOString() ?? null,
+    },
+    cashInflows,
+    cashOutflows,
+    netCashFlow,
+    currentCashBalance,
+    receivables,
+    payables,
+    projectedCashAfterSettlement,
+    excludedInternalTransferVolume: analytics.cashflow.internalTransferVolume,
+    excludedTransferCount: analytics.cashflow.excludedTransferCount,
   };
 }
 

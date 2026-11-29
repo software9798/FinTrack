@@ -16,7 +16,7 @@ const __dirname = path.dirname(__filename);
 async function startServer() {
   const app = express();
   const isProd = process.env.NODE_ENV === 'production';
-  const port = Number(process.env.PORT || 3000);
+  const port = Number(process.env.FINTRACK_PORT || 3000);
 
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
@@ -34,7 +34,10 @@ async function startServer() {
     });
   } else {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: process.env.DISABLE_HMR === 'true' ? false : undefined,
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);

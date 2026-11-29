@@ -532,6 +532,190 @@ export const financeApiClient = {
     });
   },
 
+  /* ---- Business Finance Management (Authorized Business Workspace Only) ---- */
+  listBusinesses() {
+    return this.request<unknown[]>('/businesses');
+  },
+
+  createBusiness(body: Record<string, unknown>) {
+    return this.request<unknown>('/businesses', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  },
+
+  updateBusiness(workspaceId: string, body: Record<string, unknown>) {
+    return this.request<unknown>(`/businesses/${encodeURIComponent(workspaceId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+      workspaceId,
+    });
+  },
+
+  createTransfer(
+    body: {
+      fromAccountId: string;
+      toAccountId: string;
+      amount: number;
+      feeAmount?: number;
+      transferDate: string;
+      referenceNo?: string;
+      notes?: string;
+    },
+    workspaceId?: string
+  ) {
+    return this.request<unknown>('/transactions/transfers', {
+      method: 'POST',
+      body: JSON.stringify(body),
+      workspaceId,
+    });
+  },
+
+  listCustomers(workspaceId?: string) {
+    return this.request<unknown[]>('/customers', { workspaceId });
+  },
+
+  createCustomer(body: Record<string, unknown>, workspaceId?: string) {
+    return this.request<unknown>('/customers', {
+      method: 'POST',
+      body: JSON.stringify(body),
+      workspaceId,
+    });
+  },
+
+  updateCustomer(customerId: string, body: Record<string, unknown>, workspaceId?: string) {
+    return this.request<unknown>(`/customers/${encodeURIComponent(customerId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+      workspaceId,
+    });
+  },
+
+  getCustomerHistory(customerId: string, workspaceId?: string) {
+    return this.request<unknown>(`/customers/${encodeURIComponent(customerId)}/history`, {
+      workspaceId,
+    });
+  },
+
+  listVendors(workspaceId?: string) {
+    return this.request<unknown[]>('/vendors', { workspaceId });
+  },
+
+  createVendor(body: Record<string, unknown>, workspaceId?: string) {
+    return this.request<unknown>('/vendors', {
+      method: 'POST',
+      body: JSON.stringify(body),
+      workspaceId,
+    });
+  },
+
+  updateVendor(vendorId: string, body: Record<string, unknown>, workspaceId?: string) {
+    return this.request<unknown>(`/vendors/${encodeURIComponent(vendorId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+      workspaceId,
+    });
+  },
+
+  getVendorHistory(vendorId: string, workspaceId?: string) {
+    return this.request<unknown>(`/vendors/${encodeURIComponent(vendorId)}/history`, {
+      workspaceId,
+    });
+  },
+
+  listProducts(workspaceId?: string) {
+    return this.request<unknown[]>('/products', { workspaceId });
+  },
+
+  createProduct(body: Record<string, unknown>, workspaceId?: string) {
+    return this.request<unknown>('/products', {
+      method: 'POST',
+      body: JSON.stringify(body),
+      workspaceId,
+    });
+  },
+
+  updateProduct(productId: string, body: Record<string, unknown>, workspaceId?: string) {
+    return this.request<unknown>(`/products/${encodeURIComponent(productId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+      workspaceId,
+    });
+  },
+
+  listInvoices(workspaceId?: string) {
+    return this.request<unknown[]>('/invoices', { workspaceId });
+  },
+
+  getInvoice(invoiceId: string, workspaceId?: string) {
+    return this.request<unknown>(`/invoices/${encodeURIComponent(invoiceId)}`, { workspaceId });
+  },
+
+  createInvoice(body: Record<string, unknown>, workspaceId?: string) {
+    return this.request<unknown>('/invoices', {
+      method: 'POST',
+      body: JSON.stringify(body),
+      workspaceId,
+    });
+  },
+
+  updateInvoice(invoiceId: string, body: Record<string, unknown>, workspaceId?: string) {
+    return this.request<unknown>(`/invoices/${encodeURIComponent(invoiceId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+      workspaceId,
+    });
+  },
+
+  listPayments(workspaceId?: string) {
+    return this.request<unknown[]>('/payments', { workspaceId });
+  },
+
+  createPayment(body: Record<string, unknown>, workspaceId?: string) {
+    return this.request<unknown>('/payments', {
+      method: 'POST',
+      body: JSON.stringify(body),
+      workspaceId,
+    });
+  },
+
+  getProfitLossReport(
+    params?: {
+      from?: string;
+      to?: string;
+      depreciation?: number;
+      taxProvision?: number;
+      otherIncome?: number;
+      otherExpense?: number;
+    },
+    workspaceId?: string
+  ) {
+    const query = new URLSearchParams();
+    if (params) {
+      for (const [k, v] of Object.entries(params)) {
+        if (v !== undefined && v !== '') query.set(k, String(v));
+      }
+    }
+    const qs = query.toString() ? `?${query.toString()}` : '';
+    return this.request<unknown>(`/reports/profit-loss${qs}`, { workspaceId });
+  },
+
+  getBusinessCashFlowReport(params?: { from?: string; to?: string }, workspaceId?: string) {
+    const query = new URLSearchParams();
+    if (params?.from) query.set('from', params.from);
+    if (params?.to) query.set('to', params.to);
+    const qs = query.toString() ? `?${query.toString()}` : '';
+    return this.request<unknown>(`/reports/cash-flow${qs}`, { workspaceId });
+  },
+
+  getTaxGstReport(params?: { from?: string; to?: string }, workspaceId?: string) {
+    const query = new URLSearchParams();
+    if (params?.from) query.set('from', params.from);
+    if (params?.to) query.set('to', params.to);
+    const qs = query.toString() ? `?${query.toString()}` : '';
+    return this.request<unknown>(`/reports/tax-gst${qs}`, { workspaceId });
+  },
+
   async fetchDashboardBootstrap(): Promise<FinanceBootstrapPayload> {
     return {
       meta: DEMO_DATA_METADATA,

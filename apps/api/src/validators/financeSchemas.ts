@@ -200,12 +200,29 @@ export const createBusinessWorkspaceSchema = z.object({
     .trim()
     .min(2, 'Company name must be at least 2 characters.')
     .max(80, 'Company name is too long.'),
+  businessType: z
+    .enum([
+      'Private Limited',
+      'LLP',
+      'Sole Proprietorship',
+      'Partnership',
+      'Public Limited',
+      'LLC / Corporation',
+    ])
+    .optional(),
   industry: z
     .string()
     .trim()
     .min(2, 'Industry is required.')
     .max(60, 'Industry name is too long.'),
   gstin: z.string().trim().max(24).optional(),
+  address: z.string().trim().max(200).optional(),
+  city: z.string().trim().max(60).optional(),
+  country: z.string().trim().max(60).optional(),
+  contactEmail: z.string().trim().email('Enter a valid contact email.').optional().or(z.literal('')),
+  contactPhone: z.string().trim().max(32).optional(),
+  currency: z.enum(['INR', 'USD', 'EUR', 'GBP']).optional(),
+  fiscalYearStartMonth: z.number().int().min(1).max(12).optional(),
   openingBalance: z
     .number({ error: 'Enter a valid opening cash balance.' })
     .min(0, 'Opening balance cannot be negative.')
@@ -216,20 +233,40 @@ export const createBusinessTransactionSchema = z.object({
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Select a valid date.'),
   description: z.string().trim().min(2, 'Description is required.').max(120),
   counterparty: z.string().trim().min(2, 'Client or vendor name is required.').max(80),
-  category: z.enum([
-    ...BUSINESS_EXPENSE_CATEGORY_LIST,
-    ...BUSINESS_INCOME_CATEGORY_LIST,
-  ]),
+  category: z.string().trim().min(2, 'Select or enter a category.').max(60),
   amount: z.number({ error: 'Enter a valid amount.' }).positive('Amount must be greater than ₹0.'),
   type: z.enum(['income', 'expense']),
   accountName: z.string().trim().min(2, 'Select a business account.'),
+  notes: z.string().max(500).optional(),
+  receiptName: z.string().trim().max(160).optional(),
+  receiptUrl: z
+    .string()
+    .trim()
+    .refine(
+      (v) => !v || /^https?:\/\//i.test(v) || v.startsWith('/uploads/') || /^data:(image\/|application\/pdf)/i.test(v),
+      'Receipt URL must be an https:// link, /uploads/ path, or uploaded image/PDF.'
+    )
+    .optional(),
+});
+
+export const createInvoiceLineItemSchema = z.object({
+  productId: z.string().optional(),
+  description: z.string().trim().min(1, 'Line description is required.').max(160),
+  quantity: z.number().positive('Qty must be > 0.'),
+  unitPrice: z.number().min(0, 'Unit price cannot be negative.'),
+  taxRatePct: z.number().min(0).max(100).default(18),
 });
 
 export const createInvoiceSchema = z.object({
   invoiceNumber: z.string().trim().min(3, 'Invoice number is required.').max(30),
+  customerId: z.string().optional(),
   clientName: z.string().trim().min(2, 'Client name is required.').max(80),
+  issueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Select a valid issue date.').optional(),
   dueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Select a valid due date.'),
-  amount: z.number({ error: 'Enter an invoice amount.' }).positive('Amount must be greater than ₹0.'),
+  discountTotal: z.number().min(0).default(0).optional(),
+  notes: z.string().max(500).optional(),
+  items: z.array(createInvoiceLineItemSchema).min(1).optional(),
+  amount: z.number({ error: 'Enter an invoice amount.' }).positive('Amount must be greater than ₹0.').optional(),
 });
 
 export type CreateTransactionInput = z.infer<typeof createTransactionSchema>;
@@ -246,3 +283,4 @@ export type RegisterInput = z.infer<typeof registerSchema>;
 export type CreateBusinessWorkspaceInput = z.infer<typeof createBusinessWorkspaceSchema>;
 export type CreateBusinessTransactionInput = z.infer<typeof createBusinessTransactionSchema>;
 export type CreateInvoiceInput = z.infer<typeof createInvoiceSchema>;
+

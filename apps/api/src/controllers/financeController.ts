@@ -236,8 +236,10 @@ export async function listBudgets(req: Request, res: Response): Promise<void> {
 export async function createBudget(req: Request, res: Response): Promise<void> {
   const body = req.body;
   const created = await planningService.createBudget(req.workspaceContext!.id, {
-    categoryId: parseBigIntId(body.categoryId, 'categoryId'),
+    categoryId: body.categoryId ? parseBigIntId(body.categoryId, 'categoryId') : undefined,
     name: body.name,
+    scope: body.scope,
+    scopeLabel: body.scopeLabel,
     periodType: body.periodType,
     periodStart: new Date(body.periodStart),
     periodEnd: new Date(body.periodEnd),
@@ -253,6 +255,14 @@ export async function updateBudget(req: Request, res: Response): Promise<void> {
   const body = req.body;
   const updated = await planningService.updateBudget(req.workspaceContext!.id, budgetId, {
     name: body.name,
+    scope: body.scope,
+    scopeLabel: body.scopeLabel,
+    categoryId:
+      body.categoryId === null
+        ? null
+        : body.categoryId
+          ? parseBigIntId(body.categoryId, 'categoryId')
+          : undefined,
     limitAmount: body.limitAmount,
     alertThresholdPct: body.alertThresholdPct,
     periodStart: body.periodStart ? new Date(body.periodStart) : undefined,
@@ -443,6 +453,8 @@ export async function createBill(req: Request, res: Response): Promise<void> {
     vendorId: body.vendorId ? parseBigIntId(body.vendorId, 'vendorId') : undefined,
     categoryId: body.categoryId ? parseBigIntId(body.categoryId, 'categoryId') : undefined,
     accountId: body.accountId ? parseBigIntId(body.accountId, 'accountId') : undefined,
+    entryType: body.entryType,
+    referenceNo: body.referenceNo,
     title: body.title,
     providerName: body.providerName,
     amount: body.amount,
@@ -459,6 +471,8 @@ export async function updateBill(req: Request, res: Response): Promise<void> {
   const billId = parseBigIntId(req.params.id, 'billId');
   const body = req.body;
   const updated = await planningService.updateBill(req.workspaceContext!.id, billId, {
+    entryType: body.entryType,
+    referenceNo: body.referenceNo,
     title: body.title,
     providerName: body.providerName,
     amount: body.amount,

@@ -366,3 +366,185 @@ export function classifyBillStatus(
   if (diffDays <= 5) return 'DUE_SOON';
   return 'UPCOMING';
 }
+
+export type EffectiveInvoiceStatus =
+  | 'DRAFT'
+  | 'SENT'
+  | 'PARTIALLY_PAID'
+  | 'PAID'
+  | 'OVERDUE'
+  | 'VOID';
+
+/**
+ * Computes effective invoice status based on real recorded payments and due date.
+ * Enforces FinTrack's hard rule: an invoice can NEVER be PAID without recorded payments covering totalAmount.
+ */
+export function classifyInvoiceStatus(
+  storedStatus: string,
+  totalAmount: number,
+  amountPaid: number,
+  dueDate: Date,
+  now: Date = new Date()
+): EffectiveInvoiceStatus {
+  if (storedStatus === 'VOID') return 'VOID';
+  const cleanTotal = roundMoney4(Math.max(0, totalAmount));
+  const cleanPaid = roundMoney4(Math.max(0, amountPaid));
+
+  if (cleanTotal > 0 && cleanPaid >= cleanTotal) {
+    return 'PAID';
+  }
+  if (cleanPaid > 0 && cleanPaid < cleanTotal) {
+    return 'PARTIALLY_PAID';
+  }
+  if (storedStatus === 'DRAFT') {
+    return 'DRAFT';
+  }
+
+  const todayStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+  const dueStart = new Date(
+    Date.UTC(dueDate.getUTCFullYear(), dueDate.getUTCMonth(), dueDate.getUTCDate())
+  );
+  if (dueStart.getTime() < todayStart.getTime()) {
+    return 'OVERDUE';
+  }
+  return 'SENT';
+}
+
+export interface InvoicePaymentTransition {
+  nextPaid: number;
+  nextDue: number;
+  nextStatus: 'PARTIALLY_PAID' | 'PAID';
+}
+
+/**
+ * Validates and computes atomic invoice payment settlement state.
+ * Rejects void/paid invoices, zero/negative amounts, and overpayments beyond balanceDue.
+ */
+export function computeInvoicePaymentTransition(
+  invoice: {
+    status: string;
+    totalAmount: number;
+    amountPaid: number;
+    balanceDue?: number;
+  },
+  paymentAmount: number
+): InvoicePaymentTransition {
+  if (invoice.status === 'VOID') {
+    throw new BadRequestError('Cannot record payment on a void invoice.');
+  }
+
+  const totalAmt = roundMoney4(Math.max(0, invoice.totalAmount));
+  const alreadyPaid = roundMoney4(Math.max(0, invoice.amountPaid));
+  const remainingDue = roundMoney4(
+    invoice.balanceDue !== undefined
+      ? Math.max(0, invoice.balanceDue)
+      : Math.max(0, totalAmt - alreadyPaid)
+  );
+
+  if (invoice.status === 'PAID' || remainingDue <= 0) {
+    throw new BadRequestError('This invoice is already fully paid.');
+  }
+
+  const cleanPay = roundMoney4(paymentAmount);
+  if (cleanPay <= 0) {
+    throw new BadRequestError('Payment amount must be greater than zero.');
+  }
+
+  // Allow tiny 0.0001 rounding tolerance only
+  if (cleanPay > roundMoney4(remainingDue + 0.0001)) {
+    throw new BadRequestError(
+      `Payment amount (${cleanPay}) exceeds remaining invoice balance (${remainingDue}).`
+    );
+  }
+
+  const nextPaid = roundMoney4(Math.min(totalAmt, alreadyPaid + cleanPay));
+  const nextDue = roundMoney4(Math.max(0, totalAmt - nextPaid));
+  const nextStatus: 'PARTIALLY_PAID' | 'PAID' = nextDue <= 0 ? 'PAID' : 'PARTIALLY_PAID';
+
+  return { nextPaid, nextDue, nextStatus };
+}
+
+export interface ProfitLossAdjustments {
+  depreciation?: number;
+  taxProvision?: number;
+  otherIncome?: number;
+  otherExpense?: number;
+}
+
+export interface ComputedProfitAndLoss {
+  revenue: number;
+  expenses: number;
+  operatingProfit: number;
+  adjustments: {
+    depreciation: number;
+    taxProvision: number;
+    otherIncome: number;
+    otherExpense: number;
+    netAdjustments: number;
+  };
+  netProfit: number;
+  operatingMarginPct: number;
+  netMarginPct: number;
+  definitions: {
+    revenue: string;
+    expenses: string;
+    operatingProfit: string;
+    adjustments: string;
+    netProfit: string;
+  };
+}
+
+/**
+ * Computes Business Profit & Loss:
+ *   Operating Profit = Revenue - Expenses
+ *   Net Profit = Operating Profit + Other Income - Depreciation - Tax Provision - Other Adjustments
+ */
+export function computeBusinessProfitAndLoss(
+  revenue: number,
+  expenses: number,
+  adjustments: ProfitLossAdjustments = {}
+): ComputedProfitAndLoss {
+  const cleanRevenue = roundMoney4(Math.max(0, revenue));
+  const cleanExpenses = roundMoney4(Math.max(0, expenses));
+  const operatingProfit = roundMoney4(cleanRevenue - cleanExpenses);
+
+  const depreciation = roundMoney4(Math.max(0, adjustments.depreciation ?? 0));
+  const taxProvision = roundMoney4(Math.max(0, adjustments.taxProvision ?? 0));
+  const otherIncome = roundMoney4(Math.max(0, adjustments.otherIncome ?? 0));
+  const otherExpense = roundMoney4(Math.max(0, adjustments.otherExpense ?? 0));
+  const netAdjustments = roundMoney4(otherIncome - depreciation - taxProvision - otherExpense);
+  const netProfit = roundMoney4(operatingProfit + netAdjustments);
+
+  const operatingMarginPct =
+    cleanRevenue > 0 ? Number(((operatingProfit / cleanRevenue) * 100).toFixed(2)) : 0;
+  const netMarginPct =
+    cleanRevenue > 0 ? Number(((netProfit / cleanRevenue) * 100).toFixed(2)) : 0;
+
+  return {
+    revenue: cleanRevenue,
+    expenses: cleanExpenses,
+    operatingProfit,
+    adjustments: {
+      depreciation,
+      taxProvision,
+      otherIncome,
+      otherExpense,
+      netAdjustments,
+    },
+    netProfit,
+    operatingMarginPct,
+    netMarginPct,
+    definitions: {
+      revenue:
+        'Total cleared non-transfer business income recorded in the selected company workspace during the reporting period.',
+      expenses:
+        'Total cleared non-transfer operating expenses and settled vendor purchases in the selected company workspace.',
+      operatingProfit: 'Revenue minus Operating Expenses before non-operating adjustments.',
+      adjustments:
+        'Optional accounting adjustments including other non-operating income less depreciation, tax provision, and other adjustments.',
+      netProfit:
+        'Revenue - Expenses + Net Adjustments. Internal account transfers are strictly excluded.',
+    },
+  };
+}
+

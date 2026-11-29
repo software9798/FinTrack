@@ -38,15 +38,28 @@ import type {
   WorkspaceId,
 } from '../types/finance';
 import type {
+  BusinessAccount,
   BusinessAiMessage,
+  BusinessAttachment,
+  BusinessBill,
+  BusinessBillEntryType,
+  BusinessBudget,
+  BusinessBudgetScope,
+  BusinessCashFlowSummary,
+  BusinessCurrency,
   BusinessDateFilter,
-  BusinessExpenseCategory,
+  BusinessEntityType,
   BusinessExpenseSlice,
   BusinessHealthMetrics,
   BusinessKpiSummary,
+  BusinessParty,
+  BusinessPayment,
+  BusinessPaymentMethod,
+  BusinessProduct,
   BusinessTransaction,
   BusinessWorkspaceData,
   CompanyInvoice,
+  InvoiceLineItem,
 } from '../types/business';
 import {
   computeBillDueMeta,
@@ -57,9 +70,15 @@ import {
   roundMoney,
 } from '../utils/financeCalculations';
 import {
+  classifyCompanyInvoiceStatus,
+  computeBusinessBudgetsLive,
+  computeBusinessCashFlow,
   computeBusinessExpenseBreakdown,
   computeBusinessHealth,
   computeBusinessKpis,
+  computeInvoiceLineTotals,
+  formatBusinessCurrency,
+  roundBizMoney,
 } from '../utils/businessCalculations';
 import type {
   CreateBusinessTransactionInput,
@@ -207,6 +226,32 @@ function savePersonalLedger(email: string, state: StoredPersonalLedger): void {
   }
 }
 
+function getBusinessStorageKey(email: string): string {
+  return `fintrack_business_workspaces_v2:${email.trim().toLowerCase()}`;
+}
+
+function loadBusinessWorkspaces(email: string): BusinessWorkspaceData[] {
+  if (typeof window === 'undefined') return DEMO_BUSINESS_WORKSPACES;
+  try {
+    const raw = window.localStorage.getItem(getBusinessStorageKey(email));
+    if (!raw) return DEMO_BUSINESS_WORKSPACES;
+    const parsed = JSON.parse(raw) as BusinessWorkspaceData[];
+    if (!Array.isArray(parsed) || parsed.length === 0) return DEMO_BUSINESS_WORKSPACES;
+    return parsed;
+  } catch {
+    return DEMO_BUSINESS_WORKSPACES;
+  }
+}
+
+function saveBusinessWorkspaces(email: string, items: BusinessWorkspaceData[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(getBusinessStorageKey(email), JSON.stringify(items));
+  } catch {
+    // ignore quota errors
+  }
+}
+
 function resolveInitialRoute(): AppRoute {
   if (typeof window === 'undefined') return '/dashboard';
   const path = window.location.pathname as AppRoute;
@@ -302,6 +347,12 @@ interface FinanceStoreValue {
   businessExpenseSlices: BusinessExpenseSlice[];
   businessTotalExpenses: number;
   businessHealth: BusinessHealthMetrics;
+  businessCashFlow: BusinessCashFlowSummary;
+  businessBudgetsLive: (BusinessBudget & {
+    actual: number;
+    utilizationPct: number;
+    status: 'on_track' | 'warning' | 'exceeded' | 'achieved';
+  })[];
 
   // Personal Actions (Modules 1-7)
   addAccount: (input: CreatePersonalAccountInput) => void;
@@ -375,17 +426,154 @@ interface FinanceStoreValue {
   markAllNotificationsRead: () => void;
   markInvoicePaid: (invoiceId: string) => void;
 
-  // Business Actions (strictly scoped to activeBusiness)
+  // Business Actions (Modules 1-12 — strictly scoped to activeBusiness)
+  updateCompanyProfile: (patch: {
+    name: string;
+    legalName?: string;
+    businessType?: BusinessEntityType;
+    industry: string;
+    gstin: string;
+    address?: string;
+    city?: string;
+    country?: string;
+    contactEmail?: string;
+    contactPhone?: string;
+    website?: string;
+    currency?: BusinessCurrency;
+    fiscalYearStartMonth?: number;
+  }) => void;
+  addBusinessAccount: (input: {
+    name: string;
+    bankName: string;
+    accountType: BusinessAccount['accountType'];
+    maskedNumber?: string;
+    openingBalance: number;
+  }) => void;
+  updateBusinessAccount: (
+    accountId: string,
+    patch: {
+      name: string;
+      bankName: string;
+      accountType: BusinessAccount['accountType'];
+      maskedNumber?: string;
+    }
+  ) => void;
+  archiveBusinessAccount: (accountId: string) => void;
+  restoreBusinessAccount: (accountId: string) => void;
+
+  addBusinessCategory: (name: string, kind: 'income' | 'expense') => void;
   addBusinessTransaction: (input: CreateBusinessTransactionInput) => void;
+  addBusinessTransfer: (input: {
+    fromAccountId: string;
+    toAccountId: string;
+    amount: number;
+    date: string;
+    notes?: string;
+  }) => void;
+  addBusinessTransactionAttachment: (
+    txId: string,
+    attachment: Omit<BusinessAttachment, 'id' | 'uploadedAt'>
+  ) => void;
   deleteBusinessTransaction: (txId: string) => void;
+
+  addBusinessParty: (input: {
+    name: string;
+    organization: string;
+    email: string;
+    phone?: string;
+    address?: string;
+    paymentTermsDays?: number;
+    role: 'customer' | 'vendor';
+    gstin: string;
+  }) => void;
+  updateBusinessParty: (
+    partyId: string,
+    patch: Partial<Omit<BusinessParty, 'id' | 'companyId'>>
+  ) => void;
+
+  addBusinessProduct: (input: {
+    sku: string;
+    name: string;
+    description?: string;
+    type: BusinessProduct['type'];
+    unitPrice: number;
+    gstRate: number;
+    active?: boolean;
+  }) => void;
+  updateBusinessProduct: (
+    productId: string,
+    patch: Partial<Omit<BusinessProduct, 'id' | 'companyId'>>
+  ) => void;
+  toggleBusinessProductActive: (productId: string) => void;
+
   addCompanyInvoice: (input: CreateInvoiceInput) => void;
-  markCompanyInvoicePaid: (invoiceId: string) => void;
-  payBusinessBill: (billId: string) => void;
+  updateCompanyInvoice: (
+    invoiceId: string,
+    patch: {
+      invoiceNumber?: string;
+      customerId?: string;
+      clientName?: string;
+      issueDate?: string;
+      dueDate?: string;
+      discountTotal?: number;
+      notes?: string;
+      items?: Omit<InvoiceLineItem, 'id' | 'lineTotal'>[];
+    }
+  ) => void;
+  recordInvoicePayment: (input: {
+    invoiceId: string;
+    amount: number;
+    date: string;
+    method: BusinessPaymentMethod;
+    accountId: string;
+    referenceNo?: string;
+    notes?: string;
+  }) => boolean;
+
+  addBusinessBill: (input: {
+    entryType: BusinessBillEntryType;
+    vendorId?: string;
+    vendorName: string;
+    title: string;
+    category: string;
+    referenceNo?: string;
+    amount: number;
+    dueDate: string;
+    autopay?: boolean;
+    notes?: string;
+  }) => void;
+  updateBusinessBill: (
+    billId: string,
+    patch: Partial<Omit<BusinessBill, 'id' | 'companyId'>>
+  ) => void;
+  deleteBusinessBill: (billId: string) => void;
+  payBusinessBill: (
+    billId: string,
+    options?: {
+      accountId?: string;
+      method?: BusinessPaymentMethod;
+      paymentDate?: string;
+      referenceNo?: string;
+    }
+  ) => void;
   toggleBusinessBillAutopay: (billId: string) => void;
+
   contributeBusinessGoal: (goalId: string, amount: number) => void;
-  updateBusinessBudgetLimit: (category: BusinessExpenseCategory, newLimit: number) => void;
+  addBusinessBudget: (input: {
+    name: string;
+    scope: BusinessBudgetScope;
+    scopeLabel: string;
+    category: string;
+    monthlyLimit: number;
+  }) => void;
+  updateBusinessBudget: (
+    budgetId: string,
+    patch: Partial<Omit<BusinessBudget, 'id' | 'companyId'>>
+  ) => void;
+  deleteBusinessBudget: (budgetId: string) => void;
+  updateBusinessBudgetLimit: (category: string, newLimit: number) => void;
+
   sendBusinessAiPrompt: (prompt: string) => void;
-  updateCompanyProfile: (patch: { name: string; industry: string; gstin: string }) => void;
   inviteBusinessMember: (email: string, role: 'Admin' | 'Accountant' | 'Employee') => void;
   acceptBusinessInvitation: (invitationId: string) => void;
   revokeBusinessInvitation: (invitationId: string) => void;
@@ -406,6 +594,8 @@ interface FinanceStoreValue {
   setAddBusinessTxOpen: (open: boolean) => void;
   isAddInvoiceOpen: boolean;
   setAddInvoiceOpen: (open: boolean) => void;
+  recordingPaymentInvoiceId: string | null;
+  setRecordingPaymentInvoiceId: (invoiceId: string | null) => void;
 }
 
 const FinanceStoreContext = createContext<FinanceStoreValue | null>(null);
@@ -415,8 +605,12 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
   const [activeWorkspaceType, setActiveWorkspaceType] = useState<'personal' | 'business'>(() =>
     resolveInitialRoute().startsWith('/business') ? 'business' : 'personal'
   );
-  const [businesses, setBusinesses] = useState<BusinessWorkspaceData[]>(DEMO_BUSINESS_WORKSPACES);
-  const [activeBusinessId, setActiveBusinessId] = useState<string>(DEMO_BUSINESS_WORKSPACES[0].id);
+  const [businesses, setBusinesses] = useState<BusinessWorkspaceData[]>(() =>
+    loadBusinessWorkspaces(DEMO_DATA_METADATA.user.email)
+  );
+  const [activeBusinessId, setActiveBusinessId] = useState<string>(
+    () => loadBusinessWorkspaces(DEMO_DATA_METADATA.user.email)[0]?.id ?? DEMO_BUSINESS_WORKSPACES[0].id
+  );
   const [businessDateFilter, setBusinessDateFilter] =
     useState<BusinessDateFilter>('this_month');
 
@@ -468,6 +662,7 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
   const [isAddBusinessOpen, setAddBusinessOpen] = useState(false);
   const [isAddBusinessTxOpen, setAddBusinessTxOpen] = useState(false);
   const [isAddInvoiceOpen, setAddInvoiceOpen] = useState(false);
+  const [recordingPaymentInvoiceId, setRecordingPaymentInvoiceId] = useState<string | null>(null);
 
   const [aiMessages, setAiMessages] = useState<AiChatMessage[]>([
     {
@@ -502,6 +697,11 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
     assetsLiabilities,
     bills,
   ]);
+
+  // Persist user's isolated Business Workspaces locally across reloads
+  useEffect(() => {
+    saveBusinessWorkspaces(user.email, businesses);
+  }, [user.email, businesses]);
 
   // Probe live backend health & hydrate authenticated Personal Finance workspace if MySQL is connected
   useEffect(() => {
@@ -981,7 +1181,7 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
     [netWorth, transactions, budgets, enrichedBills]
   );
 
-  // Business derived selectors (strictly from activeBusiness)
+  // Business derived selectors (strictly from activeBusiness — zero personal records)
   const businessKpis = useMemo(
     () => computeBusinessKpis(activeBusiness, businessDateFilter),
     [activeBusiness, businessDateFilter]
@@ -995,6 +1195,16 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
   const businessHealth = useMemo(
     () => computeBusinessHealth(activeBusiness, businessKpis),
     [activeBusiness, businessKpis]
+  );
+
+  const businessCashFlow = useMemo(
+    () => computeBusinessCashFlow(activeBusiness, businessDateFilter),
+    [activeBusiness, businessDateFilter]
+  );
+
+  const businessBudgetsLive = useMemo(
+    () => computeBusinessBudgetsLive(activeBusiness, businessDateFilter),
+    [activeBusiness, businessDateFilter]
   );
 
   const unreadNotificationCount = useMemo(
@@ -2105,135 +2315,836 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
   }, []);
 
   // =========================================================================
-  // Business Actions (Strictly scoped to activeBusiness — never touches personal state)
+  // Business Actions (Modules 1–12 — Strictly scoped to activeBusiness)
   // =========================================================================
+
+  const updateCompanyProfile = useCallback(
+    (patch: {
+      name: string;
+      legalName?: string;
+      businessType?: BusinessEntityType;
+      industry: string;
+      gstin: string;
+      address?: string;
+      city?: string;
+      country?: string;
+      contactEmail?: string;
+      contactPhone?: string;
+      website?: string;
+      currency?: BusinessCurrency;
+      fiscalYearStartMonth?: number;
+    }) => {
+      updateActiveBusiness((company) => ({
+        ...company,
+        name: patch.name.trim() || company.name,
+        legalName: patch.legalName?.trim() || company.legalName || patch.name.trim(),
+        businessType: patch.businessType ?? company.businessType,
+        industry: patch.industry.trim() || company.industry,
+        gstin: patch.gstin.trim() || company.gstin,
+        address: patch.address !== undefined ? patch.address.trim() : company.address,
+        city: patch.city !== undefined ? patch.city.trim() : company.city,
+        country: patch.country !== undefined ? patch.country.trim() : company.country,
+        contactEmail:
+          patch.contactEmail !== undefined ? patch.contactEmail.trim() : company.contactEmail,
+        contactPhone:
+          patch.contactPhone !== undefined ? patch.contactPhone.trim() : company.contactPhone,
+        website: patch.website !== undefined ? patch.website.trim() : company.website,
+        currency: patch.currency ?? company.currency,
+        fiscalYearStartMonth: patch.fiscalYearStartMonth ?? company.fiscalYearStartMonth,
+      }));
+      toast.success('Business profile saved');
+    },
+    [updateActiveBusiness]
+  );
+
+  const addBusinessAccount = useCallback(
+    (input: {
+      name: string;
+      bankName: string;
+      accountType: BusinessAccount['accountType'];
+      maskedNumber?: string;
+      openingBalance: number;
+    }) => {
+      const cleanBal = roundBizMoney(Math.max(0, input.openingBalance));
+      updateActiveBusiness((company) => ({
+        ...company,
+        accounts: [
+          ...company.accounts,
+          {
+            id: `bacc-${Date.now()}`,
+            companyId: company.id,
+            name: input.name.trim(),
+            bankName: input.bankName.trim(),
+            accountType: input.accountType,
+            maskedNumber:
+              input.maskedNumber?.trim() || (input.accountType === 'cash' ? 'CASH' : '••••'),
+            balance: cleanBal,
+            openingBalance: cleanBal,
+            changePercent: 0,
+            archived: false,
+          },
+        ],
+      }));
+      toast.success(`Added business account "${input.name.trim()}"`);
+    },
+    [updateActiveBusiness]
+  );
+
+  const updateBusinessAccount = useCallback(
+    (
+      accountId: string,
+      patch: {
+        name: string;
+        bankName: string;
+        accountType: BusinessAccount['accountType'];
+        maskedNumber?: string;
+      }
+    ) => {
+      updateActiveBusiness((company) => {
+        const target = company.accounts.find((a) => a.id === accountId);
+        if (!target) return company;
+        const oldName = target.name;
+        const nextName = patch.name.trim();
+        return {
+          ...company,
+          accounts: company.accounts.map((a) =>
+            a.id === accountId
+              ? {
+                  ...a,
+                  name: nextName,
+                  bankName: patch.bankName.trim(),
+                  accountType: patch.accountType,
+                  maskedNumber: patch.maskedNumber?.trim() || a.maskedNumber,
+                }
+              : a
+          ),
+          transactions:
+            oldName !== nextName
+              ? company.transactions.map((t) =>
+                  t.accountId === accountId || t.accountName === oldName
+                    ? { ...t, accountName: nextName }
+                    : t
+                )
+              : company.transactions,
+        };
+      });
+      toast.success(`Updated account "${patch.name.trim()}"`);
+    },
+    [updateActiveBusiness]
+  );
+
+  const archiveBusinessAccount = useCallback(
+    (accountId: string) => {
+      updateActiveBusiness((company) => ({
+        ...company,
+        accounts: company.accounts.map((a) =>
+          a.id === accountId ? { ...a, archived: true } : a
+        ),
+      }));
+      toast.success('Business account archived');
+    },
+    [updateActiveBusiness]
+  );
+
+  const restoreBusinessAccount = useCallback(
+    (accountId: string) => {
+      updateActiveBusiness((company) => ({
+        ...company,
+        accounts: company.accounts.map((a) =>
+          a.id === accountId ? { ...a, archived: false } : a
+        ),
+      }));
+      toast.success('Business account restored');
+    },
+    [updateActiveBusiness]
+  );
+
+  const addBusinessCategory = useCallback(
+    (name: string, kind: 'income' | 'expense') => {
+      const clean = name.trim();
+      if (clean.length < 2) return;
+      updateActiveBusiness((company) => {
+        if (kind === 'income') {
+          if (company.customIncomeCategories.some((c) => c.toLowerCase() === clean.toLowerCase())) {
+            return company;
+          }
+          return {
+            ...company,
+            customIncomeCategories: [...company.customIncomeCategories, clean],
+          };
+        }
+        if (company.customExpenseCategories.some((c) => c.toLowerCase() === clean.toLowerCase())) {
+          return company;
+        }
+        return {
+          ...company,
+          customExpenseCategories: [...company.customExpenseCategories, clean],
+        };
+      });
+      toast.success(`Added ${kind} category "${clean}"`);
+    },
+    [updateActiveBusiness]
+  );
 
   const addBusinessTransaction = useCallback(
     (input: CreateBusinessTransactionInput) => {
+      const cleanAmt = roundBizMoney(input.amount);
       updateActiveBusiness((company) => {
+        const matchedAccount = company.accounts.find(
+          (a) => !a.archived && a.name === input.accountName
+        );
+        const attachments: BusinessAttachment[] =
+          input.receiptName && input.receiptUrl
+            ? [
+                {
+                  id: `batt-${Date.now()}`,
+                  fileName: input.receiptName.trim(),
+                  mimeType: input.receiptUrl.endsWith('.pdf') ? 'application/pdf' : 'image/jpeg',
+                  fileSizeBytes: 98_400,
+                  storageUrl: input.receiptUrl.trim(),
+                  uploadedAt: new Date().toISOString().slice(0, 10),
+                },
+              ]
+            : [];
+
         const created: BusinessTransaction = {
           id: `btx-${Date.now()}`,
           companyId: company.id,
           date: input.date,
-          dateLabel: 'Today',
-          description: input.description,
-          counterparty: input.counterparty,
-          category: input.category,
-          amount: input.amount,
+          dateLabel: input.date,
+          description: input.description.trim(),
+          counterparty: input.counterparty.trim(),
+          category: input.category.trim(),
+          amount: cleanAmt,
           type: input.type,
-          accountName: input.accountName,
+          accountId: matchedAccount?.id,
+          accountName: matchedAccount?.name ?? input.accountName,
+          isInternalTransfer: false,
           status: 'cleared',
+          notes: input.notes?.trim() || undefined,
+          attachments,
         };
 
-        const delta = input.type === 'income' ? input.amount : -input.amount;
+        const delta = input.type === 'income' ? cleanAmt : -cleanAmt;
         const nextAccounts = company.accounts.map((acc) =>
-          acc.name === input.accountName ? { ...acc, balance: acc.balance + delta } : acc
+          acc.name === created.accountName
+            ? { ...acc, balance: roundBizMoney(acc.balance + delta) }
+            : acc
         );
 
-        const nextBudgets =
-          input.type === 'expense'
-            ? company.budgets.map((b) =>
-                b.category === input.category ? { ...b, spent: b.spent + input.amount } : b
-              )
-            : company.budgets;
+        const nextIncomeCats =
+          input.type === 'income' &&
+          !company.customIncomeCategories.includes(created.category)
+            ? [...company.customIncomeCategories, created.category]
+            : company.customIncomeCategories;
+        const nextExpenseCats =
+          input.type === 'expense' &&
+          !company.customExpenseCategories.includes(created.category)
+            ? [...company.customExpenseCategories, created.category]
+            : company.customExpenseCategories;
 
         return {
           ...company,
+          customIncomeCategories: nextIncomeCats,
+          customExpenseCategories: nextExpenseCats,
           transactions: [created, ...company.transactions],
           accounts: nextAccounts,
-          budgets: nextBudgets,
         };
       });
 
       toast.success(
-        `Recorded ${input.type === 'income' ? 'revenue' : 'expense'}: ${input.description} (${formatINR(input.amount)})`
+        `Recorded ${input.type === 'income' ? 'revenue' : 'expense'}: ${input.description} (${formatBusinessCurrency(cleanAmt, activeBusiness.currency)})`
       );
+    },
+    [activeBusiness.currency, updateActiveBusiness]
+  );
+
+  const addBusinessTransfer = useCallback(
+    (input: {
+      fromAccountId: string;
+      toAccountId: string;
+      amount: number;
+      date: string;
+      notes?: string;
+    }) => {
+      if (input.fromAccountId === input.toAccountId) {
+        toast.error('Source and destination accounts must be different.');
+        return;
+      }
+      const cleanAmt = roundBizMoney(input.amount);
+      if (cleanAmt <= 0) {
+        toast.error('Transfer amount must be greater than zero.');
+        return;
+      }
+      let transferLabel = '';
+      updateActiveBusiness((company) => {
+        const fromAcc = company.accounts.find((a) => a.id === input.fromAccountId && !a.archived);
+        const toAcc = company.accounts.find((a) => a.id === input.toAccountId && !a.archived);
+        if (!fromAcc || !toAcc) return company;
+        transferLabel = `${fromAcc.name} → ${toAcc.name}`;
+
+        const transferTx: BusinessTransaction = {
+          id: `btr-${Date.now()}`,
+          companyId: company.id,
+          date: input.date,
+          dateLabel: input.date,
+          description: `Internal Transfer: ${fromAcc.name} → ${toAcc.name}`,
+          counterparty: toAcc.name,
+          category: 'Internal Transfer',
+          amount: cleanAmt,
+          type: 'transfer',
+          accountId: fromAcc.id,
+          accountName: fromAcc.name,
+          transferToAccountName: toAcc.name,
+          isInternalTransfer: true,
+          status: 'cleared',
+          notes: input.notes?.trim() || undefined,
+        };
+
+        return {
+          ...company,
+          accounts: company.accounts.map((acc) => {
+            if (acc.id === fromAcc.id) {
+              return { ...acc, balance: roundBizMoney(acc.balance - cleanAmt) };
+            }
+            if (acc.id === toAcc.id) {
+              return { ...acc, balance: roundBizMoney(acc.balance + cleanAmt) };
+            }
+            return acc;
+          }),
+          transactions: [transferTx, ...company.transactions],
+        };
+      });
+
+      if (transferLabel) {
+        toast.success(
+          `Transferred ${formatBusinessCurrency(cleanAmt, activeBusiness.currency)} (${transferLabel}) — excluded from P&L`
+        );
+      }
+    },
+    [activeBusiness.currency, updateActiveBusiness]
+  );
+
+  const addBusinessTransactionAttachment = useCallback(
+    (txId: string, attachment: Omit<BusinessAttachment, 'id' | 'uploadedAt'>) => {
+      updateActiveBusiness((company) => ({
+        ...company,
+        transactions: company.transactions.map((tx) =>
+          tx.id === txId
+            ? {
+                ...tx,
+                attachments: [
+                  ...(tx.attachments ?? []),
+                  {
+                    ...attachment,
+                    id: `batt-${Date.now()}`,
+                    uploadedAt: new Date().toISOString().slice(0, 10),
+                  },
+                ],
+              }
+            : tx
+        ),
+      }));
+      toast.success(`Attached receipt "${attachment.fileName}"`);
     },
     [updateActiveBusiness]
   );
 
   const deleteBusinessTransaction = useCallback(
     (txId: string) => {
+      updateActiveBusiness((company) => {
+        const target = company.transactions.find((t) => t.id === txId);
+        if (!target) return company;
+
+        const nextAccounts = company.accounts.map((acc) => {
+          if (target.isInternalTransfer || target.type === 'transfer') {
+            if (acc.name === target.accountName) {
+              return { ...acc, balance: roundBizMoney(acc.balance + target.amount) };
+            }
+            if (acc.name === target.transferToAccountName) {
+              return { ...acc, balance: roundBizMoney(acc.balance - target.amount) };
+            }
+            return acc;
+          }
+          if (acc.name === target.accountName) {
+            const reverseDelta = target.type === 'income' ? -target.amount : target.amount;
+            return { ...acc, balance: roundBizMoney(acc.balance + reverseDelta) };
+          }
+          return acc;
+        });
+
+        return {
+          ...company,
+          accounts: nextAccounts,
+          transactions: company.transactions.filter((t) => t.id !== txId),
+        };
+      });
+      toast.success('Removed business transaction & reconciled account balance');
+    },
+    [updateActiveBusiness]
+  );
+
+  const addBusinessParty = useCallback(
+    (input: {
+      name: string;
+      organization: string;
+      email: string;
+      phone?: string;
+      address?: string;
+      paymentTermsDays?: number;
+      role: 'customer' | 'vendor';
+      gstin: string;
+    }) => {
       updateActiveBusiness((company) => ({
         ...company,
-        transactions: company.transactions.filter((t) => t.id !== txId),
+        parties: [
+          {
+            id: `bp-${Date.now()}`,
+            companyId: company.id,
+            name: input.name.trim(),
+            organization: input.organization.trim() || input.name.trim(),
+            email: input.email.trim(),
+            phone: input.phone?.trim() || undefined,
+            address: input.address?.trim() || undefined,
+            paymentTermsDays: input.paymentTermsDays ?? (input.role === 'vendor' ? 30 : undefined),
+            role: input.role,
+            gstin: input.gstin.trim() || 'Unregistered',
+            volume: 0,
+            status: 'active',
+          },
+          ...company.parties,
+        ],
       }));
-      toast.success('Removed business ledger entry');
+      toast.success(`Added ${input.role === 'customer' ? 'customer' : 'vendor'} "${input.organization || input.name}"`);
+    },
+    [updateActiveBusiness]
+  );
+
+  const updateBusinessParty = useCallback(
+    (partyId: string, patch: Partial<Omit<BusinessParty, 'id' | 'companyId'>>) => {
+      updateActiveBusiness((company) => ({
+        ...company,
+        parties: company.parties.map((p) => (p.id === partyId ? { ...p, ...patch } : p)),
+      }));
+      toast.success('Contact details updated');
+    },
+    [updateActiveBusiness]
+  );
+
+  const addBusinessProduct = useCallback(
+    (input: {
+      sku: string;
+      name: string;
+      description?: string;
+      type: BusinessProduct['type'];
+      unitPrice: number;
+      gstRate: number;
+      active?: boolean;
+    }) => {
+      updateActiveBusiness((company) => ({
+        ...company,
+        products: [
+          {
+            id: `prod-${Date.now()}`,
+            companyId: company.id,
+            sku: input.sku.trim().toUpperCase(),
+            name: input.name.trim(),
+            description: input.description?.trim() || undefined,
+            type: input.type,
+            unitPrice: roundBizMoney(input.unitPrice),
+            monthlyUnits: 0,
+            gstRate: input.gstRate,
+            active: input.active ?? true,
+          },
+          ...company.products,
+        ],
+      }));
+      toast.success(`Added ${input.type.toLowerCase()} "${input.name.trim()}"`);
+    },
+    [updateActiveBusiness]
+  );
+
+  const updateBusinessProduct = useCallback(
+    (productId: string, patch: Partial<Omit<BusinessProduct, 'id' | 'companyId'>>) => {
+      updateActiveBusiness((company) => ({
+        ...company,
+        products: company.products.map((p) => (p.id === productId ? { ...p, ...patch } : p)),
+      }));
+      toast.success('Catalog item updated');
+    },
+    [updateActiveBusiness]
+  );
+
+  const toggleBusinessProductActive = useCallback(
+    (productId: string) => {
+      updateActiveBusiness((company) => ({
+        ...company,
+        products: company.products.map((p) =>
+          p.id === productId ? { ...p, active: !p.active } : p
+        ),
+      }));
     },
     [updateActiveBusiness]
   );
 
   const addCompanyInvoice = useCallback(
     (input: CreateInvoiceInput) => {
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const issueDate = input.issueDate || todayIso;
+
+      const rawItems =
+        input.items && input.items.length > 0
+          ? input.items
+          : [
+              {
+                description: `Services for ${input.clientName}`,
+                quantity: 1,
+                unitPrice: input.amount ?? 0,
+                taxRatePct: 0,
+              },
+            ];
+
+      const totals = computeInvoiceLineTotals(rawItems, input.discountTotal ?? 0, 0);
+      const items: InvoiceLineItem[] = rawItems.map((item, idx) => ({
+        id: `li-${Date.now()}-${idx}`,
+        productId: item.productId,
+        description: item.description.trim(),
+        quantity: item.quantity,
+        unitPrice: roundBizMoney(item.unitPrice),
+        taxRatePct: item.taxRatePct,
+        lineTotal: totals.lineTotals[idx],
+      }));
+
+      const status = classifyCompanyInvoiceStatus(totals.totalAmount, 0, input.dueDate);
+
       updateActiveBusiness((company) => {
+        const matchedCustomer = company.parties.find(
+          (p) =>
+            p.role === 'customer' &&
+            (p.id === input.customerId ||
+              p.organization.toLowerCase() === input.clientName.toLowerCase())
+        );
+
         const created: CompanyInvoice = {
           id: `binv-${Date.now()}`,
           companyId: company.id,
-          invoiceNumber: input.invoiceNumber,
-          clientName: input.clientName,
-          issueDate: '2025-05-28',
+          invoiceNumber: input.invoiceNumber.trim(),
+          customerId: matchedCustomer?.id ?? input.customerId,
+          clientName: matchedCustomer?.organization ?? input.clientName.trim(),
+          clientEmail: matchedCustomer?.email,
+          clientGstin: matchedCustomer?.gstin,
+          clientAddress: matchedCustomer?.address,
+          issueDate,
           dueDate: input.dueDate,
-          dueLabel: `Due ${input.dueDate}`,
-          amount: input.amount,
-          status: 'pending',
+          dueLabel: status === 'overdue' ? 'Overdue' : `Due ${input.dueDate}`,
+          items,
+          subtotal: totals.subtotal,
+          discountTotal: totals.discountTotal,
+          taxTotal: totals.taxTotal,
+          amount: totals.totalAmount,
+          amountPaid: 0,
+          balanceDue: totals.balanceDue,
+          status,
+          notes: input.notes?.trim() || undefined,
         };
         return { ...company, invoices: [created, ...company.invoices] };
       });
-      toast.success(`Issued invoice ${input.invoiceNumber} for ${formatINR(input.amount)}`);
+      toast.success(
+        `Issued invoice ${input.invoiceNumber} (${formatBusinessCurrency(totals.totalAmount, activeBusiness.currency)})`
+      );
+    },
+    [activeBusiness.currency, updateActiveBusiness]
+  );
+
+  const updateCompanyInvoice = useCallback(
+    (
+      invoiceId: string,
+      patch: {
+        invoiceNumber?: string;
+        customerId?: string;
+        clientName?: string;
+        issueDate?: string;
+        dueDate?: string;
+        discountTotal?: number;
+        notes?: string;
+        items?: Omit<InvoiceLineItem, 'id' | 'lineTotal'>[];
+      }
+    ) => {
+      let blockedReason = '';
+      updateActiveBusiness((company) => {
+        const existing = company.invoices.find((i) => i.id === invoiceId);
+        if (!existing) return company;
+        if (existing.status === 'paid') {
+          blockedReason = 'Paid invoices are finalized and cannot be modified.';
+          return company;
+        }
+
+        const rawItems = patch.items ?? existing.items;
+        const discount = patch.discountTotal ?? existing.discountTotal;
+        const totals = computeInvoiceLineTotals(rawItems, discount, existing.amountPaid);
+
+        if (totals.totalAmount < existing.amountPaid) {
+          blockedReason = 'Invoice total cannot be reduced below the amount already paid.';
+          return company;
+        }
+
+        const nextDueDate = patch.dueDate ?? existing.dueDate;
+        const nextStatus = classifyCompanyInvoiceStatus(
+          totals.totalAmount,
+          existing.amountPaid,
+          nextDueDate
+        );
+
+        const nextItems: InvoiceLineItem[] = rawItems.map((item, idx) => ({
+          id: 'id' in item && typeof item.id === 'string' ? item.id : `li-${Date.now()}-${idx}`,
+          productId: item.productId,
+          description: item.description.trim(),
+          quantity: item.quantity,
+          unitPrice: roundBizMoney(item.unitPrice),
+          taxRatePct: item.taxRatePct,
+          lineTotal: totals.lineTotals[idx],
+        }));
+
+        return {
+          ...company,
+          invoices: company.invoices.map((inv) =>
+            inv.id === invoiceId
+              ? {
+                  ...inv,
+                  invoiceNumber: patch.invoiceNumber?.trim() || inv.invoiceNumber,
+                  customerId: patch.customerId ?? inv.customerId,
+                  clientName: patch.clientName?.trim() || inv.clientName,
+                  issueDate: patch.issueDate ?? inv.issueDate,
+                  dueDate: nextDueDate,
+                  dueLabel:
+                    nextStatus === 'partially_paid'
+                      ? 'Partially Paid'
+                      : nextStatus === 'overdue'
+                        ? 'Overdue'
+                        : `Due ${nextDueDate}`,
+                  items: nextItems,
+                  subtotal: totals.subtotal,
+                  discountTotal: totals.discountTotal,
+                  taxTotal: totals.taxTotal,
+                  amount: totals.totalAmount,
+                  balanceDue: totals.balanceDue,
+                  status: nextStatus,
+                  notes: patch.notes !== undefined ? patch.notes.trim() || undefined : inv.notes,
+                }
+              : inv
+          ),
+        };
+      });
+
+      if (blockedReason) {
+        toast.error(blockedReason);
+      } else {
+        toast.success('Invoice updated');
+      }
     },
     [updateActiveBusiness]
   );
 
-  const markCompanyInvoicePaid = useCallback(
-    (invoiceId: string) => {
-      let paidInv: CompanyInvoice | undefined;
+  /**
+   * Records a real partial or full payment against an invoice.
+   * Invoices are NEVER marked 'paid' without a recorded payment covering the full balance.
+   */
+  const recordInvoicePayment = useCallback(
+    (input: {
+      invoiceId: string;
+      amount: number;
+      date: string;
+      method: BusinessPaymentMethod;
+      accountId: string;
+      referenceNo?: string;
+      notes?: string;
+    }): boolean => {
+      const targetInv = activeBusiness.invoices.find((i) => i.id === input.invoiceId);
+      if (!targetInv) {
+        toast.error('Invoice not found in active company workspace.');
+        return false;
+      }
+      if (targetInv.status === 'paid' || targetInv.balanceDue <= 0) {
+        toast.error('This invoice is already paid in full.');
+        return false;
+      }
+      const cleanAmt = roundBizMoney(input.amount);
+      if (cleanAmt <= 0) {
+        toast.error('Payment amount must be greater than zero.');
+        return false;
+      }
+      if (cleanAmt > roundBizMoney(targetInv.balanceDue + 0.01)) {
+        toast.error(
+          `Payment exceeds remaining balance (${formatBusinessCurrency(targetInv.balanceDue, activeBusiness.currency)}).`
+        );
+        return false;
+      }
+
+      const depositAcc =
+        activeBusiness.accounts.find((a) => a.id === input.accountId && !a.archived) ??
+        activeBusiness.accounts.find((a) => !a.archived);
+      if (!depositAcc) {
+        toast.error('Please add an active business bank or cash account first.');
+        return false;
+      }
+
+      const nextPaid = roundBizMoney(Math.min(targetInv.amount, targetInv.amountPaid + cleanAmt));
+      const nextDue = roundBizMoney(Math.max(0, targetInv.amount - nextPaid));
+      const nextStatus = nextDue <= 0 ? 'paid' : 'partially_paid';
+
       updateActiveBusiness((company) => {
-        const target = company.invoices.find((i) => i.id === invoiceId);
-        if (!target || target.status === 'paid') return company;
-        paidInv = target;
-
-        const nextInvoices = company.invoices.map((i) =>
-          i.id === invoiceId ? { ...i, status: 'paid' as const, dueLabel: 'Settled' } : i
-        );
-
-        const primaryAcc = company.accounts[0];
-        const nextAccounts = company.accounts.map((acc, idx) =>
-          idx === 0 ? { ...acc, balance: acc.balance + target.amount } : acc
-        );
+        const paymentRecord: BusinessPayment = {
+          id: `bpay-${Date.now()}`,
+          companyId: company.id,
+          invoiceId: targetInv.id,
+          referenceLabel: targetInv.invoiceNumber,
+          counterparty: targetInv.clientName,
+          direction: 'inbound',
+          amount: cleanAmt,
+          date: input.date,
+          method: input.method,
+          accountName: depositAcc.name,
+          referenceNo: input.referenceNo?.trim() || undefined,
+          notes: input.notes?.trim() || undefined,
+        };
 
         const settlementTx: BusinessTransaction = {
-          id: `btx-inv-${Date.now()}`,
+          id: `btx-pay-${Date.now()}`,
           companyId: company.id,
-          date: '2025-05-28',
-          dateLabel: 'Today',
-          description: `Invoice Settlement ${target.invoiceNumber}`,
-          counterparty: target.clientName,
+          date: input.date,
+          dateLabel: input.date,
+          description:
+            nextStatus === 'paid'
+              ? `Invoice Payment ${targetInv.invoiceNumber} (Full)`
+              : `Partial Payment ${targetInv.invoiceNumber}`,
+          counterparty: targetInv.clientName,
           category: 'Client Revenue',
-          amount: target.amount,
+          amount: cleanAmt,
           type: 'income',
-          accountName: primaryAcc?.name ?? 'Business Account',
+          accountId: depositAcc.id,
+          accountName: depositAcc.name,
+          isInternalTransfer: false,
           status: 'cleared',
+          notes: input.referenceNo ? `Ref: ${input.referenceNo}` : input.notes,
         };
 
         return {
           ...company,
-          invoices: nextInvoices,
-          accounts: nextAccounts,
+          invoices: company.invoices.map((inv) =>
+            inv.id === targetInv.id
+              ? {
+                  ...inv,
+                  amountPaid: nextPaid,
+                  balanceDue: nextDue,
+                  status: nextStatus,
+                  dueLabel: nextStatus === 'paid' ? 'Paid in full' : 'Partially Paid',
+                }
+              : inv
+          ),
+          payments: [paymentRecord, ...company.payments],
+          accounts: company.accounts.map((acc) =>
+            acc.id === depositAcc.id
+              ? { ...acc, balance: roundBizMoney(acc.balance + cleanAmt) }
+              : acc
+          ),
           transactions: [settlementTx, ...company.transactions],
         };
       });
 
-      if (paidInv) {
-        toast.success(
-          `Collected ${paidInv.invoiceNumber} (${formatINR(paidInv.amount)}) into ${activeBusiness.name}`
-        );
-      }
+      toast.success(
+        nextStatus === 'paid'
+          ? `Recorded full payment of ${formatBusinessCurrency(cleanAmt, activeBusiness.currency)} for ${targetInv.invoiceNumber}`
+          : `Recorded partial payment of ${formatBusinessCurrency(cleanAmt, activeBusiness.currency)} for ${targetInv.invoiceNumber} (Balance: ${formatBusinessCurrency(nextDue, activeBusiness.currency)})`
+      );
+      return true;
     },
-    [activeBusiness.name, updateActiveBusiness]
+    [activeBusiness.accounts, activeBusiness.currency, activeBusiness.invoices, updateActiveBusiness]
+  );
+
+  const addBusinessBill = useCallback(
+    (input: {
+      entryType: BusinessBillEntryType;
+      vendorId?: string;
+      vendorName: string;
+      title: string;
+      category: string;
+      referenceNo?: string;
+      amount: number;
+      dueDate: string;
+      autopay?: boolean;
+      notes?: string;
+    }) => {
+      const meta = computeBillDueMeta(input.dueDate, 'upcoming');
+      updateActiveBusiness((company) => {
+        const matchedVendor = company.parties.find(
+          (p) =>
+            p.role === 'vendor' &&
+            (p.id === input.vendorId ||
+              p.name.toLowerCase() === input.vendorName.toLowerCase() ||
+              p.organization.toLowerCase() === input.vendorName.toLowerCase())
+        );
+
+        const created: BusinessBill = {
+          id: `bbill-${Date.now()}`,
+          companyId: company.id,
+          vendorId: matchedVendor?.id ?? input.vendorId,
+          entryType: input.entryType,
+          referenceNo: input.referenceNo?.trim() || undefined,
+          title: input.title.trim(),
+          vendorName: matchedVendor?.name ?? input.vendorName.trim(),
+          category: input.category,
+          dueDate: input.dueDate,
+          dueLabel: meta.dueLabel,
+          amount: roundBizMoney(input.amount),
+          status: meta.status,
+          autopay: input.autopay ?? false,
+          notes: input.notes?.trim() || undefined,
+        };
+
+        return {
+          ...company,
+          bills: [created, ...company.bills],
+        };
+      });
+      toast.success(
+        `Added ${input.entryType === 'purchase' ? 'purchase entry' : 'vendor bill'}: ${input.title.trim()}`
+      );
+    },
+    [updateActiveBusiness]
+  );
+
+  const updateBusinessBill = useCallback(
+    (billId: string, patch: Partial<Omit<BusinessBill, 'id' | 'companyId'>>) => {
+      updateActiveBusiness((company) => ({
+        ...company,
+        bills: company.bills.map((b) => (b.id === billId ? { ...b, ...patch } : b)),
+      }));
+      toast.success('Vendor bill updated');
+    },
+    [updateActiveBusiness]
+  );
+
+  const deleteBusinessBill = useCallback(
+    (billId: string) => {
+      updateActiveBusiness((company) => ({
+        ...company,
+        bills: company.bills.filter((b) => b.id !== billId),
+      }));
+      toast.success('Removed vendor bill entry');
+    },
+    [updateActiveBusiness]
   );
 
   const payBusinessBill = useCallback(
-    (billId: string) => {
+    (
+      billId: string,
+      options?: {
+        accountId?: string;
+        method?: BusinessPaymentMethod;
+        paymentDate?: string;
+        referenceNo?: string;
+      }
+    ) => {
       let paidBillTitle = '';
       let paidBillAmount = 0;
 
@@ -2243,44 +3154,75 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
         paidBillTitle = target.title;
         paidBillAmount = target.amount;
 
-        const primaryAcc = company.accounts[0];
+        const payAcc =
+          company.accounts.find((a) => a.id === options?.accountId && !a.archived) ??
+          company.accounts.find((a) => !a.archived) ??
+          company.accounts[0];
+        const payDate = options?.paymentDate || new Date().toISOString().slice(0, 10);
+        const payMethod: BusinessPaymentMethod = options?.method ?? 'Bank Transfer';
+
         const nextBills = company.bills.map((b) =>
-          b.id === billId ? { ...b, status: 'paid' as const, dueLabel: 'Paid' } : b
+          b.id === billId
+            ? {
+                ...b,
+                status: 'paid' as const,
+                dueLabel: 'Paid',
+                paidDate: payDate,
+                paidAccountName: payAcc?.name,
+              }
+            : b
         );
-        const nextAccounts = company.accounts.map((acc, idx) =>
-          idx === 0 ? { ...acc, balance: acc.balance - target.amount } : acc
-        );
-        const nextBudgets = company.budgets.map((bdg) =>
-          bdg.category === target.category ? { ...bdg, spent: bdg.spent + target.amount } : bdg
+        const nextAccounts = company.accounts.map((acc) =>
+          payAcc && acc.id === payAcc.id
+            ? { ...acc, balance: roundBizMoney(acc.balance - target.amount) }
+            : acc
         );
         const billTx: BusinessTransaction = {
           id: `btx-bill-${Date.now()}`,
           companyId: company.id,
-          date: '2025-05-28',
-          dateLabel: 'Today',
-          description: target.title,
+          date: payDate,
+          dateLabel: payDate,
+          description: `${target.entryType === 'purchase' ? 'Purchase Payment' : 'Vendor Bill'}: ${target.title}`,
           counterparty: target.vendorName,
           category: target.category,
           amount: target.amount,
           type: 'expense',
-          accountName: primaryAcc?.name ?? 'Business Account',
+          accountId: payAcc?.id,
+          accountName: payAcc?.name ?? 'Business Account',
+          isInternalTransfer: false,
           status: 'cleared',
+          notes: options?.referenceNo ? `Ref: ${options.referenceNo}` : undefined,
+        };
+        const paymentRecord: BusinessPayment = {
+          id: `bpay-bill-${Date.now()}`,
+          companyId: company.id,
+          billId: target.id,
+          referenceLabel: target.referenceNo || target.title,
+          counterparty: target.vendorName,
+          direction: 'outbound',
+          amount: target.amount,
+          date: payDate,
+          method: payMethod,
+          accountName: payAcc?.name ?? 'Business Account',
+          referenceNo: options?.referenceNo?.trim() || undefined,
         };
 
         return {
           ...company,
           bills: nextBills,
           accounts: nextAccounts,
-          budgets: nextBudgets,
+          payments: [paymentRecord, ...company.payments],
           transactions: [billTx, ...company.transactions],
         };
       });
 
       if (paidBillTitle) {
-        toast.success(`Paid ${paidBillTitle} (${formatINR(paidBillAmount)})`);
+        toast.success(
+          `Recorded vendor payment for ${paidBillTitle} (${formatBusinessCurrency(paidBillAmount, activeBusiness.currency)})`
+        );
       }
     },
-    [updateActiveBusiness]
+    [activeBusiness.currency, updateActiveBusiness]
   );
 
   const toggleBusinessBillAutopay = useCallback(
@@ -2311,17 +3253,68 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
     [updateActiveBusiness]
   );
 
+  const addBusinessBudget = useCallback(
+    (input: {
+      name: string;
+      scope: BusinessBudgetScope;
+      scopeLabel: string;
+      category: string;
+      monthlyLimit: number;
+    }) => {
+      updateActiveBusiness((company) => ({
+        ...company,
+        budgets: [
+          {
+            id: `bbdg-${Date.now()}`,
+            companyId: company.id,
+            name: input.name.trim(),
+            scope: input.scope,
+            scopeLabel: input.scopeLabel.trim() || input.name.trim(),
+            category: input.category,
+            monthlyLimit: roundBizMoney(input.monthlyLimit),
+            spent: 0,
+          },
+          ...company.budgets,
+        ],
+      }));
+      toast.success(`Created ${input.scope.replace('_', ' ')} budget "${input.name.trim()}"`);
+    },
+    [updateActiveBusiness]
+  );
+
+  const updateBusinessBudget = useCallback(
+    (budgetId: string, patch: Partial<Omit<BusinessBudget, 'id' | 'companyId'>>) => {
+      updateActiveBusiness((company) => ({
+        ...company,
+        budgets: company.budgets.map((b) => (b.id === budgetId ? { ...b, ...patch } : b)),
+      }));
+      toast.success('Business budget updated');
+    },
+    [updateActiveBusiness]
+  );
+
+  const deleteBusinessBudget = useCallback(
+    (budgetId: string) => {
+      updateActiveBusiness((company) => ({
+        ...company,
+        budgets: company.budgets.filter((b) => b.id !== budgetId),
+      }));
+      toast.success('Business budget removed');
+    },
+    [updateActiveBusiness]
+  );
+
   const updateBusinessBudgetLimit = useCallback(
-    (category: BusinessExpenseCategory, newLimit: number) => {
+    (category: string, newLimit: number) => {
       updateActiveBusiness((company) => ({
         ...company,
         budgets: company.budgets.map((b) =>
           b.category === category ? { ...b, monthlyLimit: newLimit } : b
         ),
       }));
-      toast.success(`Updated ${category} budget cap to ${formatINR(newLimit)}`);
+      toast.success(`Updated ${category} budget cap to ${formatBusinessCurrency(newLimit, activeBusiness.currency)}`);
     },
-    [updateActiveBusiness]
+    [activeBusiness.currency, updateActiveBusiness]
   );
 
   const sendBusinessAiPrompt = useCallback(
@@ -2352,19 +3345,6 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
       }));
     },
     [activeBusiness, businessExpenseSlices, businessHealth, businessKpis, updateActiveBusiness]
-  );
-
-  const updateCompanyProfile = useCallback(
-    (patch: { name: string; industry: string; gstin: string }) => {
-      updateActiveBusiness((company) => ({
-        ...company,
-        name: patch.name.trim() || company.name,
-        industry: patch.industry.trim() || company.industry,
-        gstin: patch.gstin.trim() || company.gstin,
-      }));
-      toast.success('Company settings saved');
-    },
-    [updateActiveBusiness]
   );
 
   const inviteBusinessMember = useCallback(
@@ -2543,6 +3523,8 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
     businessExpenseSlices,
     businessTotalExpenses,
     businessHealth,
+    businessCashFlow,
+    businessBudgetsLive,
     addAccount,
     editAccount,
     archiveAccount,
@@ -2577,16 +3559,35 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
     sendAiPrompt,
     markAllNotificationsRead,
     markInvoicePaid,
+    updateCompanyProfile,
+    addBusinessAccount,
+    updateBusinessAccount,
+    archiveBusinessAccount,
+    restoreBusinessAccount,
+    addBusinessCategory,
     addBusinessTransaction,
+    addBusinessTransfer,
+    addBusinessTransactionAttachment,
     deleteBusinessTransaction,
+    addBusinessParty,
+    updateBusinessParty,
+    addBusinessProduct,
+    updateBusinessProduct,
+    toggleBusinessProductActive,
     addCompanyInvoice,
-    markCompanyInvoicePaid,
+    updateCompanyInvoice,
+    recordInvoicePayment,
+    addBusinessBill,
+    updateBusinessBill,
+    deleteBusinessBill,
     payBusinessBill,
     toggleBusinessBillAutopay,
     contributeBusinessGoal,
+    addBusinessBudget,
+    updateBusinessBudget,
+    deleteBusinessBudget,
     updateBusinessBudgetLimit,
     sendBusinessAiPrompt,
-    updateCompanyProfile,
     inviteBusinessMember,
     acceptBusinessInvitation,
     revokeBusinessInvitation,
@@ -2602,6 +3603,8 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
     setAddBusinessTxOpen,
     isAddInvoiceOpen,
     setAddInvoiceOpen,
+    recordingPaymentInvoiceId,
+    setRecordingPaymentInvoiceId,
   };
 
   return (

@@ -1,8 +1,6 @@
 import React from 'react';
 import {
   AlertTriangle,
-  Download,
-  FileBarChart2,
   HeartPulse,
   TrendingUp,
 } from 'lucide-react';
@@ -15,15 +13,13 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { toast } from 'sonner';
 import { FinancialHealthCard } from '../components/dashboard/FinancialHealthCard';
 import { IncomeExpenseChartCard } from '../components/dashboard/IncomeExpenseChartCard';
-import { SpendingBreakdownCard } from '../components/dashboard/SpendingBreakdownCard';
-import { Button } from '../components/ui/button';
 import { Card } from '../components/ui/card';
 import { Progress } from '../components/ui/progress';
 import { useFinanceStore } from '../hooks/useFinanceStore';
 import { formatINR } from '../utils/financeCalculations';
+import { PersonalReportsSuitePage } from './reports/PersonalReportsSuitePage';
 
 const FORECAST_DATA = [
   { month: 'Mar 2025', projectedIncome: 138000, projectedSpend: 83000 },
@@ -207,67 +203,6 @@ export function FinancialHealthPage() {
 }
 
 export function FinancialReportsPage() {
-  const { netWorth, totalPersonalExpenses } = useFinanceStore();
-
-  const reports = [
-    {
-      title: 'Monthly Personal Finance Statement',
-      period: 'February 2025',
-      summary: `Net Worth ${formatINR(netWorth.netWorth)} · Total Spend ${formatINR(totalPersonalExpenses)}`,
-    },
-    {
-      title: 'Quarterly Cash Flow & Savings Summary',
-      period: 'Q1 2025 (Projected)',
-      summary: 'Income stability +11.4% with 36% average savings rate',
-    },
-    {
-      title: 'Annual Tax & Deductions Preparation Pack',
-      period: 'FY 2024-25',
-      summary: 'PPF, SGB, and health insurance entries organized for export',
-    },
-  ];
-
-  return (
-    <div className="space-y-5">
-      <div>
-        <h1 className="text-xl font-bold tracking-tight text-slate-900 dark:text-white sm:text-2xl">
-          Financial Reports
-        </h1>
-        <p className="text-xs text-slate-500 dark:text-slate-400 sm:text-sm">
-          Downloadable executive summaries and category spending breakdowns · Demonstration Data
-        </p>
-      </div>
-
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-        {reports.map((rep) => (
-          <Card key={rep.title} className="flex flex-col justify-between p-5">
-            <div>
-              <span className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-violet-500/15 text-violet-600 dark:text-violet-300">
-                <FileBarChart2 className="h-5 w-5" />
-              </span>
-              <h2 className="mt-3 text-sm font-semibold text-slate-900 dark:text-white">
-                {rep.title}
-              </h2>
-              <p className="mt-0.5 text-xs text-violet-600 dark:text-cyan-400">{rep.period}</p>
-              <p className="mt-2 text-xs text-slate-600 dark:text-slate-300">{rep.summary}</p>
-            </div>
-            <Button
-              size="sm"
-              variant="secondary"
-              className="mt-4 w-full"
-              onClick={() => toast.success(`Generated "${rep.title}" (Demo JSON Summary)`)}
-            >
-              <Download className="h-3.5 w-3.5" />
-              Export Report
-            </Button>
-          </Card>
-        ))}
-      </div>
-
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-        <IncomeExpenseChartCard />
-        <SpendingBreakdownCard />
-      </div>
-    </div>
-  );
+  return <PersonalReportsSuitePage defaultTab="reports" />;
 }
+
