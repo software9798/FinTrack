@@ -16,6 +16,7 @@ import {
   createStarterBusinessWorkspace,
   DEMO_BUSINESS_WORKSPACES,
 } from '../data/demoBusinessData';
+import { systemApiClient } from '../services/systemApiClient';
 import type {
   AiChatMessage,
   AppNotification,
@@ -112,6 +113,7 @@ const VALID_ROUTES: AppRoute[] = [
   '/goals',
   '/assets-liabilities',
   '/bills',
+  '/documents',
   '/invoices',
   '/customers',
   '/vendors',
@@ -131,6 +133,7 @@ const VALID_ROUTES: AppRoute[] = [
   '/business/products',
   '/business/invoices',
   '/business/bills',
+  '/business/documents',
   '/business/budgets',
   '/business/profit-loss',
   '/business/reports',
@@ -1011,6 +1014,24 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
       setGlobalSearch('');
       navigate('/business');
       toast.success(`Created "${created.name}" Business Workspace`);
+      void systemApiClient
+        .recordAuditEvent(
+          {
+            scope: 'business',
+            workspaceKey: `business:${created.id}`,
+            workspaceName: created.name,
+            currency: created.currency,
+            actorRole: 'OWNER',
+          },
+          {
+            action: 'WORKSPACE_CREATED',
+            entityType: 'BusinessWorkspace',
+            entityId: created.id,
+            summary: `Created new isolated business workspace "${created.name}" (${created.industry}).`,
+            metadata: { businessType: created.businessType, currency: created.currency },
+          }
+        )
+        .catch(() => undefined);
     },
     [navigate]
   );
@@ -2852,8 +2873,30 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
       toast.success(
         `Issued invoice ${input.invoiceNumber} (${formatBusinessCurrency(totals.totalAmount, activeBusiness.currency)})`
       );
+      void systemApiClient
+        .recordAuditEvent(
+          {
+            scope: 'business',
+            workspaceKey: `business:${activeBusiness.id}`,
+            workspaceName: activeBusiness.name,
+            currency: activeBusiness.currency,
+            actorRole: 'OWNER',
+          },
+          {
+            action: 'INVOICE_CREATED',
+            entityType: 'Invoice',
+            entityId: input.invoiceNumber.trim(),
+            summary: `Issued invoice ${input.invoiceNumber.trim()} to ${input.clientName.trim()} for ${formatBusinessCurrency(totals.totalAmount, activeBusiness.currency)}.`,
+            metadata: {
+              invoiceNumber: input.invoiceNumber.trim(),
+              totalAmount: totals.totalAmount,
+              dueDate: input.dueDate,
+            },
+          }
+        )
+        .catch(() => undefined);
     },
-    [activeBusiness.currency, updateActiveBusiness]
+    [activeBusiness.currency, activeBusiness.id, activeBusiness.name, updateActiveBusiness]
   );
 
   const updateCompanyInvoice = useCallback(
@@ -3056,9 +3099,39 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
           ? `Recorded full payment of ${formatBusinessCurrency(cleanAmt, activeBusiness.currency)} for ${targetInv.invoiceNumber}`
           : `Recorded partial payment of ${formatBusinessCurrency(cleanAmt, activeBusiness.currency)} for ${targetInv.invoiceNumber} (Balance: ${formatBusinessCurrency(nextDue, activeBusiness.currency)})`
       );
+      void systemApiClient
+        .recordAuditEvent(
+          {
+            scope: 'business',
+            workspaceKey: `business:${activeBusiness.id}`,
+            workspaceName: activeBusiness.name,
+            currency: activeBusiness.currency,
+            actorRole: 'OWNER',
+          },
+          {
+            action: 'INVOICE_PAYMENT_RECORDED',
+            entityType: 'Payment',
+            entityId: targetInv.invoiceNumber,
+            summary: `Recorded ${nextStatus === 'paid' ? 'full' : 'partial'} payment of ${formatBusinessCurrency(cleanAmt, activeBusiness.currency)} on invoice ${targetInv.invoiceNumber}.`,
+            metadata: {
+              invoiceNumber: targetInv.invoiceNumber,
+              amount: cleanAmt,
+              method: input.method,
+              remainingBalance: nextDue,
+            },
+          }
+        )
+        .catch(() => undefined);
       return true;
     },
-    [activeBusiness.accounts, activeBusiness.currency, activeBusiness.invoices, updateActiveBusiness]
+    [
+      activeBusiness.accounts,
+      activeBusiness.currency,
+      activeBusiness.id,
+      activeBusiness.invoices,
+      activeBusiness.name,
+      updateActiveBusiness,
+    ]
   );
 
   const addBusinessBill = useCallback(
@@ -3390,8 +3463,33 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
         ],
       }));
       toast.success(`Invited ${cleanEmail} as ${role}`);
+      void systemApiClient
+        .recordAuditEvent(
+          {
+            scope: 'business',
+            workspaceKey: `business:${activeBusiness.id}`,
+            workspaceName: activeBusiness.name,
+            currency: activeBusiness.currency,
+            actorRole: 'OWNER',
+          },
+          {
+            action: 'MEMBER_INVITED',
+            entityType: 'WorkspaceInvitation',
+            entityId: cleanEmail,
+            summary: `Invited ${cleanEmail} to ${activeBusiness.name} with role ${role}.`,
+            metadata: { invitedEmail: cleanEmail, assignedRole: role },
+          }
+        )
+        .catch(() => undefined);
     },
-    [activeBusiness.invitations, activeBusiness.team, updateActiveBusiness]
+    [
+      activeBusiness.currency,
+      activeBusiness.id,
+      activeBusiness.invitations,
+      activeBusiness.name,
+      activeBusiness.team,
+      updateActiveBusiness,
+    ]
   );
 
   const acceptBusinessInvitation = useCallback(
@@ -3449,8 +3547,26 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
         ),
       }));
       toast.success(`Updated member role to ${role}`);
+      void systemApiClient
+        .recordAuditEvent(
+          {
+            scope: 'business',
+            workspaceKey: `business:${activeBusiness.id}`,
+            workspaceName: activeBusiness.name,
+            currency: activeBusiness.currency,
+            actorRole: 'OWNER',
+          },
+          {
+            action: 'MEMBER_ROLE_CHANGED',
+            entityType: 'WorkspaceMember',
+            entityId: memberId,
+            summary: `Updated team member role to ${role} in ${activeBusiness.name}.`,
+            metadata: { memberId, newRole: role },
+          }
+        )
+        .catch(() => undefined);
     },
-    [updateActiveBusiness]
+    [activeBusiness.currency, activeBusiness.id, activeBusiness.name, updateActiveBusiness]
   );
 
   const removeBusinessMember = useCallback(
@@ -3465,8 +3581,33 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
         team: company.team.filter((m) => m.id !== memberId),
       }));
       toast.success(`Removed ${member.name} from ${activeBusiness.name}`);
+      void systemApiClient
+        .recordAuditEvent(
+          {
+            scope: 'business',
+            workspaceKey: `business:${activeBusiness.id}`,
+            workspaceName: activeBusiness.name,
+            currency: activeBusiness.currency,
+            actorRole: 'OWNER',
+          },
+          {
+            action: 'MEMBER_REMOVED',
+            severity: 'warning',
+            entityType: 'WorkspaceMember',
+            entityId: memberId,
+            summary: `Removed ${member.name} (${member.email}) from ${activeBusiness.name}.`,
+            metadata: { removedEmail: member.email, priorRole: member.role },
+          }
+        )
+        .catch(() => undefined);
     },
-    [activeBusiness.name, activeBusiness.team, updateActiveBusiness]
+    [
+      activeBusiness.currency,
+      activeBusiness.id,
+      activeBusiness.name,
+      activeBusiness.team,
+      updateActiveBusiness,
+    ]
   );
 
   const value: FinanceStoreValue = {

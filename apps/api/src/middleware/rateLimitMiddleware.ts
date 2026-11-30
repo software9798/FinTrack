@@ -109,3 +109,12 @@ export const invitationRateLimiter = createRateLimiter({
   keyGenerator: (req) => `${getClientIp(req)}:${req.authUser?.id.toString() ?? 'anon'}`,
   message: 'Too many invitation requests. Please try again later.',
 });
+
+export const aiRateLimiter = createRateLimiter({
+  name: 'ai-intelligence',
+  windowMs: 5 * 60 * 1000,
+  maxRequests: 60,
+  keyGenerator: (req) => `${getClientIp(req)}:${req.authUser?.id.toString() ?? 'gateway'}`,
+  message: 'Too many AI Finance requests in a short period. Please pause a moment and try again.',
+});
+

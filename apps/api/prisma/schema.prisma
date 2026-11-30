@@ -194,9 +194,34 @@ enum AnomalyStatus {
 }
 
 enum OcrStatus {
-  PENDING
-  PROCESSED
+  UPLOADED
+  PROCESSING
+  REVIEW_REQUIRED
+  CONFIRMED
   FAILED
+}
+
+enum DocumentKind {
+  RECEIPT_IMAGE
+  SHOPPING_BILL
+  EXPENSE_RECEIPT
+  BUSINESS_PURCHASE_INVOICE
+  PDF_DOCUMENT
+  OTHER
+}
+
+enum SupportTicketStatus {
+  OPEN
+  IN_PROGRESS
+  RESOLVED
+  CLOSED
+}
+
+enum SupportTicketPriority {
+  LOW
+  MEDIUM
+  HIGH
+  URGENT
 }
 
 // ============================================================================
@@ -227,6 +252,7 @@ model User {
   sessions            UserSession[]
   authTokens          AuthToken[]
   settings            Setting[]
+  supportTickets      SupportTicket[]
 
   @@index([isActive])
   @@index([defaultWorkspaceId])
@@ -295,6 +321,7 @@ model Workspace {
   notifications       Notification[]
   auditLogs           AuditLog[]
   settings            Setting[]
+  supportTickets      SupportTicket[]
 
   @@index([ownerId, type])
   @@index([type, isActive, archivedAt])
@@ -736,9 +763,10 @@ model Invoice {
   workspace    Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   business     Business      @relation(fields: [businessId], references: [id], onDelete: Cascade)
   customer     Customer      @relation(fields: [customerId], references: [id], onDelete: Restrict)
-  items        InvoiceItem[]
-  payments     Payment[]
-  transactions Transaction[]
+  items            InvoiceItem[]
+  payments         Payment[]
+  transactions     Transaction[]
+  receiptDocuments ReceiptDocument[]
 
   @@unique([workspaceId, invoiceNumber])
   @@index([workspaceId, status, dueDate])
@@ -895,29 +923,49 @@ model AnomalyAlert {
 }
 
 model ReceiptDocument {
-  id              BigInt    @id @default(autoincrement()) @db.UnsignedBigInt
-  workspaceId     BigInt    @map("workspace_id") @db.UnsignedBigInt
-  uploadedById    BigInt?   @map("uploaded_by_id") @db.UnsignedBigInt
-  transactionId   BigInt?   @map("transaction_id") @db.UnsignedBigInt
-  billId          BigInt?   @map("bill_id") @db.UnsignedBigInt
-  fileName        String    @map("file_name") @db.VarChar(191)
-  mimeType        String    @map("mime_type") @db.VarChar(100)
-  storageUrl      String    @map("storage_url") @db.VarChar(512)
-  ocrStatus       OcrStatus @default(PENDING) @map("ocr_status")
-  extractedVendor String?   @map("extracted_vendor") @db.VarChar(140)
-  extractedAmount Decimal?  @map("extracted_amount") @db.Decimal(19, 4)
-  currencyCode    String    @default("INR") @map("currency_code") @db.Char(3)
-  extractedDate   DateTime? @map("extracted_date") @db.Date
-  extractedJson   Json?     @map("extracted_json")
-  createdAt       DateTime  @default(now()) @map("created_at")
-  updatedAt       DateTime  @updatedAt @map("updated_at")
+  id                      BigInt       @id @default(autoincrement()) @db.UnsignedBigInt
+  workspaceId             BigInt       @map("workspace_id") @db.UnsignedBigInt
+  uploadedById            BigInt?      @map("uploaded_by_id") @db.UnsignedBigInt
+  transactionId           BigInt?      @map("transaction_id") @db.UnsignedBigInt
+  invoiceId               BigInt?      @map("invoice_id") @db.UnsignedBigInt
+  billId                  BigInt?      @map("bill_id") @db.UnsignedBigInt
+  fileName                String       @map("file_name") @db.VarChar(191)
+  mimeType                String       @map("mime_type") @db.VarChar(100)
+  fileSizeBytes           Int          @default(0) @map("file_size_bytes") @db.UnsignedInt
+  sha256Hash              String?      @map("sha256_hash") @db.VarChar(64)
+  storageUrl              String       @map("storage_url") @db.VarChar(512)
+  documentKind            DocumentKind @default(RECEIPT_IMAGE) @map("document_kind")
+  ocrStatus               OcrStatus    @default(UPLOADED) @map("ocr_status")
+  processingError         String?      @map("processing_error") @db.Text
+  extractedVendor         String?      @map("extracted_vendor") @db.VarChar(140)
+  extractedAmount         Decimal?     @map("extracted_amount") @db.Decimal(19, 4)
+  extractedTaxAmount      Decimal?     @map("extracted_tax_amount") @db.Decimal(19, 4)
+  currencyCode            String       @default("INR") @map("currency_code") @db.Char(3)
+  extractedDate           DateTime?    @map("extracted_date") @db.Date
+  invoiceNumber           String?      @map("invoice_number") @db.VarChar(64)
+  suggestedCategory       String?      @map("suggested_category") @db.VarChar(80)
+  suggestedWorkspaceScope String?      @map("suggested_workspace_scope") @db.VarChar(24)
+  category                String?      @db.VarChar(80)
+  notes                   String?      @db.Text
+  extractionConfidence    Decimal?     @map("extraction_confidence") @db.Decimal(5, 4)
+  extractedJson           Json?        @map("extracted_json")
+  isArchived              Boolean      @default(false) @map("is_archived")
+  archivedAt              DateTime?    @map("archived_at")
+  confirmedAt             DateTime?    @map("confirmed_at")
+  createdAt               DateTime     @default(now()) @map("created_at")
+  updatedAt               DateTime     @updatedAt @map("updated_at")
 
   workspace   Workspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   uploadedBy  User?        @relation(fields: [uploadedById], references: [id], onDelete: SetNull)
   transaction Transaction? @relation(fields: [transactionId], references: [id], onDelete: SetNull)
+  invoice     Invoice?     @relation(fields: [invoiceId], references: [id], onDelete: SetNull)
   bill        Bill?        @relation(fields: [billId], references: [id], onDelete: SetNull)
 
   @@index([workspaceId, ocrStatus])
+  @@index([workspaceId, isArchived, createdAt])
+  @@index([workspaceId, category])
+  @@index([workspaceId, transactionId])
+  @@index([workspaceId, invoiceId])
   @@map("receipt_documents")
 }
 
@@ -1015,3 +1063,26 @@ model Setting {
   @@index([userId, settingKey])
   @@map("settings")
 }
+
+model SupportTicket {
+  id           BigInt                @id @default(autoincrement()) @db.UnsignedBigInt
+  ticketNumber String                @unique @map("ticket_number") @db.VarChar(40)
+  workspaceId  BigInt?               @map("workspace_id") @db.UnsignedBigInt
+  userId       BigInt?               @map("user_id") @db.UnsignedBigInt
+  subject      String                @db.VarChar(180)
+  category     String                @db.VarChar(64)
+  priority     SupportTicketPriority @default(MEDIUM)
+  message      String                @db.Text
+  contactEmail String                @map("contact_email") @db.VarChar(191)
+  status       SupportTicketStatus   @default(OPEN)
+  createdAt    DateTime              @default(now()) @map("created_at")
+  updatedAt    DateTime              @updatedAt @map("updated_at")
+
+  workspace Workspace? @relation(fields: [workspaceId], references: [id], onDelete: SetNull)
+  user      User?      @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([workspaceId, status, createdAt])
+  @@index([userId, createdAt])
+  @@map("support_tickets")
+}
+

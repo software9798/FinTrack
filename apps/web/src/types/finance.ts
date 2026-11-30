@@ -236,6 +236,7 @@ export type AppRoute =
   | '/goals'
   | '/assets-liabilities'
   | '/bills'
+  | '/documents'
   | '/invoices'
   | '/customers'
   | '/vendors'

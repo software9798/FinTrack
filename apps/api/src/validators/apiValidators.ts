@@ -681,3 +681,502 @@ export const renderExportBodySchema = z.object({
   }),
 });
 
+// ============================================================================
+// 7. ADVANCED AI FINANCE INTELLIGENCE (Modules 1-6)
+// ============================================================================
+
+export const AI_REPORT_KIND_VALUES = [
+  'monthly_summary',
+  'yearly_summary',
+  'personal_spending_analysis',
+  'business_performance_analysis',
+  'profit_loss_explanation',
+  'cash_flow_insights',
+] as const;
+
+export const AI_ANOMALY_REVIEW_STATUS_VALUES = [
+  'OPEN',
+  'CONFIRMED_LEGITIMATE',
+  'FLAGGED_SUSPICIOUS',
+  'DISMISSED',
+] as const;
+
+const aiChatTurnSchema = z.object({
+  role: z.enum(['user', 'assistant']),
+  content: z.string().trim().min(1).max(3000),
+});
+
+export const aiChatRequestSchema = z.object({
+  message: z.string().trim().min(1, 'Message is required.').max(2000),
+  conversationId: positiveIdString.optional(),
+  history: z.array(aiChatTurnSchema).max(16).optional(),
+});
+
+export const aiForecastQuerySchema = z.object({
+  horizonMonths: z.coerce.number().int().min(1).max(12).default(6),
+});
+
+export const aiAnomalyReviewSchema = z.object({
+  status: z.enum(['CONFIRMED_LEGITIMATE', 'FLAGGED_SUSPICIOUS', 'DISMISSED']),
+  reviewNote: z.string().trim().max(500).optional(),
+});
+
+export const aiGenerateReportSchema = z.object({
+  reportKind: z.enum(AI_REPORT_KIND_VALUES),
+});
+
+// Strictly separated workspace snapshots for live preview AI gateway
+const gatewayAccountSchema = z.object({
+  id: z.string().trim().min(1).max(80),
+  name: z.string().trim().min(1).max(140),
+  accountType: z.string().trim().min(1).max(60),
+  balance: z.number().finite(),
+});
+
+const gatewayTransactionSchema = z.object({
+  id: z.string().trim().min(1).max(80),
+  date: z.string().trim().min(7).max(32),
+  amount: z.number().finite().min(0),
+  type: z.enum(['income', 'expense', 'transfer']),
+  category: z.string().trim().min(1).max(100),
+  merchant: z.string().trim().max(140).optional(),
+  description: z.string().trim().max(240).optional(),
+  isInternalTransfer: z.boolean().optional(),
+});
+
+const gatewayBudgetSchema = z.object({
+  id: z.string().trim().min(1).max(80),
+  category: z.string().trim().min(1).max(100),
+  limitAmount: z.number().finite().min(0),
+  spentAmount: z.number().finite().min(0),
+  previousSpent: z.number().finite().min(0).optional(),
+});
+
+const gatewayObligationSchema = z.object({
+  id: z.string().trim().min(1).max(80),
+  title: z.string().trim().min(1).max(160),
+  amount: z.number().finite().min(0),
+  dueDate: z.string().trim().max(32),
+  status: z.string().trim().max(40),
+});
+
+const gatewayPersonalContextSchema = z
+  .object({
+    scope: z.literal('personal'),
+    workspaceId: z.string().trim().min(1).max(80),
+    workspaceName: z.string().trim().min(1).max(140),
+    currency: currencyCodeSchema,
+    accounts: z.array(gatewayAccountSchema).max(100),
+    transactions: z.array(gatewayTransactionSchema).max(2000),
+    budgets: z.array(gatewayBudgetSchema).max(100),
+    goals: z
+      .array(
+        z.object({
+          id: z.string().trim().min(1).max(80),
+          title: z.string().trim().min(1).max(140),
+          targetAmount: z.number().finite().min(0),
+          currentAmount: z.number().finite().min(0),
+          monthlyContribution: z.number().finite().min(0),
+          deadline: z.string().trim().max(40),
+        })
+      )
+      .max(100),
+    assets: z
+      .array(
+        z.object({
+          name: z.string().trim().min(1).max(140),
+          value: z.number().finite().min(0),
+          category: z.string().trim().max(80),
+        })
+      )
+      .max(100),
+    liabilities: z
+      .array(
+        z.object({
+          name: z.string().trim().min(1).max(140),
+          balance: z.number().finite().min(0),
+          category: z.string().trim().max(80),
+        })
+      )
+      .max(100),
+    upcomingBills: z.array(gatewayObligationSchema).max(200),
+  })
+  .strict();
+
+const gatewayBusinessContextSchema = z
+  .object({
+    scope: z.literal('business'),
+    workspaceId: z.string().trim().min(1).max(80),
+    workspaceName: z.string().trim().min(1).max(140),
+    legalName: z.string().trim().min(1).max(180),
+    currency: currencyCodeSchema,
+    gstin: z.string().trim().max(40).nullable().optional(),
+    accounts: z.array(gatewayAccountSchema).max(100),
+    transactions: z.array(gatewayTransactionSchema).max(2000),
+    invoices: z
+      .array(
+        z.object({
+          id: z.string().trim().min(1).max(80),
+          invoiceNumber: z.string().trim().min(1).max(64),
+          customerName: z.string().trim().min(1).max(140),
+          issueDate: z.string().trim().max(32),
+          dueDate: z.string().trim().max(32),
+          totalAmount: z.number().finite().min(0),
+          paidAmount: z.number().finite().min(0),
+          balanceDue: z.number().finite().min(0),
+          status: z.string().trim().max(40),
+        })
+      )
+      .max(500),
+    vendorBills: z.array(gatewayObligationSchema).max(500),
+    budgets: z.array(gatewayBudgetSchema).max(100),
+  })
+  .strict();
+
+const gatewayContextUnionSchema = z.discriminatedUnion('scope', [
+  gatewayPersonalContextSchema,
+  gatewayBusinessContextSchema,
+]);
+
+export const aiGatewayChatSchema = z.object({
+  message: z.string().trim().min(1, 'Please enter a financial question.').max(2000),
+  history: z.array(aiChatTurnSchema).max(16).optional(),
+  context: gatewayContextUnionSchema,
+});
+
+export const aiGatewayAnalyticsSchema = z.object({
+  horizonMonths: z.number().int().min(1).max(12).default(6),
+  context: gatewayContextUnionSchema,
+});
+
+export const aiGatewayReportSchema = z.object({
+  reportKind: z.enum(AI_REPORT_KIND_VALUES),
+  context: gatewayContextUnionSchema,
+});
+
+// ============================================================================
+// 8. AI RECEIPT SCANNER & DOCUMENT MANAGEMENT
+// ============================================================================
+
+export const DOCUMENT_STATUS_VALUES = [
+  'UPLOADED',
+  'PROCESSING',
+  'REVIEW_REQUIRED',
+  'CONFIRMED',
+  'FAILED',
+] as const;
+
+export const DOCUMENT_KIND_VALUES = [
+  'RECEIPT_IMAGE',
+  'SHOPPING_BILL',
+  'EXPENSE_RECEIPT',
+  'BUSINESS_PURCHASE_INVOICE',
+  'PDF_DOCUMENT',
+  'OTHER',
+] as const;
+
+export const documentLineItemSchema = z.object({
+  description: z.string().trim().min(1, 'Line item description is required.').max(180),
+  quantity: z.number().finite().positive('Quantity must be > 0.').max(1_000_000),
+  unitPrice: z.number().finite().min(0, 'Unit price cannot be negative.').max(999_999_999),
+  lineTotal: z.number().finite().min(0, 'Line total cannot be negative.').max(999_999_999),
+});
+
+export const updateDocumentReviewSchema = z
+  .object({
+    merchantName: z.string().trim().max(140).nullable().optional(),
+    transactionDate: z
+      .string()
+      .regex(/^\d{4}-\d{2}-\d{2}$/, 'Transaction date must be YYYY-MM-DD.')
+      .nullable()
+      .optional(),
+    totalAmount: z.number().finite().min(0).max(999_999_999).nullable().optional(),
+    taxAmount: z.number().finite().min(0).max(999_999_999).nullable().optional(),
+    currency: currencyCodeSchema.optional(),
+    invoiceNumber: z.string().trim().max(64).nullable().optional(),
+    category: z.string().trim().min(1).max(80).nullable().optional(),
+    documentKind: z.enum(DOCUMENT_KIND_VALUES).optional(),
+    lineItems: z.array(documentLineItemSchema).max(50).optional(),
+    notes: z.string().max(1000).nullable().optional(),
+  })
+  .strict();
+
+export const confirmDocumentSchema = z.object({
+  merchantName: z.string().trim().min(1, 'Merchant name is required to confirm.').max(140),
+  transactionDate: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, 'Transaction date must be YYYY-MM-DD.'),
+  totalAmount: z.number().finite().positive('Total amount must be greater than 0.').max(999_999_999),
+  taxAmount: z.number().finite().min(0).max(999_999_999).nullable().optional(),
+  currency: currencyCodeSchema.default('INR'),
+  invoiceNumber: z.string().trim().max(64).nullable().optional(),
+  category: z.string().trim().min(1, 'Category is required to confirm.').max(80),
+  documentKind: z.enum(DOCUMENT_KIND_VALUES).optional(),
+  lineItems: z.array(documentLineItemSchema).max(50).optional(),
+  notes: z.string().max(1000).nullable().optional(),
+  // Optional Prisma accountId/categoryId for authenticated DB transaction creation
+  accountId: positiveIdString.optional(),
+  categoryId: positiveIdString.optional(),
+  // Optional client-linked record metadata when confirming inside live workspace preview
+  attachedTransactionId: z.string().trim().max(80).nullable().optional(),
+  attachedTransactionLabel: z.string().trim().max(180).nullable().optional(),
+  attachedInvoiceId: z.string().trim().max(80).nullable().optional(),
+  attachedInvoiceLabel: z.string().trim().max(180).nullable().optional(),
+});
+
+export const attachDocumentSchema = z
+  .object({
+    transactionId: z.string().trim().max(80).nullable().optional(),
+    transactionLabel: z.string().trim().max(180).nullable().optional(),
+    invoiceId: z.string().trim().max(80).nullable().optional(),
+    invoiceLabel: z.string().trim().max(180).nullable().optional(),
+  })
+  .strict();
+
+export const signedUrlRequestSchema = z.object({
+  disposition: z.enum(['inline', 'attachment']).default('inline'),
+});
+
+export const archiveDocumentSchema = z.object({
+  archived: z.boolean().default(true),
+});
+
+export const listDocumentsQuerySchema = z.object({
+  search: z.string().trim().max(120).optional(),
+  category: z.string().trim().max(80).optional(),
+  status: z.enum(DOCUMENT_STATUS_VALUES).optional(),
+  archived: z
+    .enum(['true', 'false', 'all'])
+    .default('false'),
+  from: isoDateString.optional(),
+  to: isoDateString.optional(),
+});
+
+// ============================================================================
+// 9. SYSTEM MODULES: NOTIFICATIONS, SETTINGS, AUDIT LOGS & SUPPORT
+// ============================================================================
+
+export const AUDIT_ACTION_VALUES = [
+  'AUTH_LOGIN_SUCCESS',
+  'AUTH_LOGIN_FAILED',
+  'AUTH_PASSWORD_CHANGED',
+  'SESSION_REVOKED',
+  'WORKSPACE_CREATED',
+  'MEMBER_INVITED',
+  'MEMBER_ROLE_CHANGED',
+  'MEMBER_REMOVED',
+  'FINANCIAL_RECORD_MODIFIED',
+  'INVOICE_CREATED',
+  'INVOICE_PAYMENT_RECORDED',
+  'DOCUMENT_UPLOADED',
+  'DOCUMENT_CONFIRMED',
+  'DOCUMENT_SIGNED_ACCESS',
+  'DOCUMENT_ARCHIVED',
+  'SETTINGS_UPDATED',
+  'SUPPORT_TICKET_CREATED',
+] as const;
+
+export const notificationPreferencesSchema = z
+  .object({
+    inAppEnabled: z.boolean().optional(),
+    emailDigestEnabled: z.boolean().optional(),
+    billReminders: z.boolean().optional(),
+    invoiceDueReminders: z.boolean().optional(),
+    paymentReceivedAlerts: z.boolean().optional(),
+    overduePaymentAlerts: z.boolean().optional(),
+    budgetThresholdAlerts: z.boolean().optional(),
+    savingsGoalAlerts: z.boolean().optional(),
+    aiAnomalyAlerts: z.boolean().optional(),
+    monthlyReportAlerts: z.boolean().optional(),
+  })
+  .strict();
+
+export const syncNotificationsBodySchema = z.object({
+  bills: z
+    .array(
+      z.object({
+        id: z.string().trim().min(1).max(80),
+        title: z.string().trim().min(1).max(160),
+        provider: z.string().trim().max(120).optional(),
+        amount: z.number().finite().min(0),
+        dueDate: z.string().trim().max(32),
+        status: z.string().trim().max(40),
+      })
+    )
+    .max(200)
+    .optional(),
+  invoices: z
+    .array(
+      z.object({
+        id: z.string().trim().min(1).max(80),
+        invoiceNumber: z.string().trim().min(1).max(64),
+        customerName: z.string().trim().min(1).max(140),
+        totalAmount: z.number().finite().min(0),
+        paidAmount: z.number().finite().min(0),
+        balanceDue: z.number().finite().min(0),
+        dueDate: z.string().trim().max(32),
+        status: z.string().trim().max(40),
+      })
+    )
+    .max(500)
+    .optional(),
+  budgets: z
+    .array(
+      z.object({
+        id: z.string().trim().min(1).max(80),
+        category: z.string().trim().min(1).max(100),
+        limitAmount: z.number().finite().min(0),
+        spentAmount: z.number().finite().min(0),
+      })
+    )
+    .max(100)
+    .optional(),
+  goals: z
+    .array(
+      z.object({
+        id: z.string().trim().min(1).max(80),
+        title: z.string().trim().min(1).max(140),
+        targetAmount: z.number().finite().min(0),
+        currentAmount: z.number().finite().min(0),
+      })
+    )
+    .max(100)
+    .optional(),
+  anomalies: z
+    .array(
+      z.object({
+        id: z.string().trim().min(1).max(80),
+        title: z.string().trim().min(1).max(160),
+        amount: z.number().finite().min(0),
+        severity: z.string().trim().max(32).optional(),
+      })
+    )
+    .max(100)
+    .optional(),
+  recentPayments: z
+    .array(
+      z.object({
+        id: z.string().trim().min(1).max(80),
+        label: z.string().trim().min(1).max(160),
+        amount: z.number().finite().min(0),
+        date: z.string().trim().max(32),
+      })
+    )
+    .max(100)
+    .optional(),
+});
+
+export const personalSettingsUpdateSchema = z
+  .object({
+    fullName: z.string().trim().min(2, 'Full name must be at least 2 characters.').max(120).optional(),
+    phone: z.string().trim().max(32).optional(),
+    defaultCurrency: z.enum(['INR', 'USD', 'EUR', 'GBP']).optional(),
+    timezone: z.string().trim().min(3).max(64).optional(),
+    theme: z.enum(['dark', 'light']).optional(),
+    security: z
+      .object({
+        twoFactorEnabled: z.boolean().optional(),
+        loginAlertsEnabled: z.boolean().optional(),
+        sessionTimeoutMinutes: z.number().int().min(10).max(1440).optional(),
+        revokeOnPasswordChange: z.boolean().optional(),
+      })
+      .strict()
+      .optional(),
+    notificationPreferences: notificationPreferencesSchema.optional(),
+  })
+  .strict();
+
+export const workspaceChangePasswordSchema = z
+  .object({
+    currentPassword: z.string().min(6, 'Current password is required.').max(128),
+    newPassword: z
+      .string()
+      .min(8, 'New password must be at least 8 characters.')
+      .max(128)
+      .regex(/[A-Z]/, 'New password must include an uppercase letter.')
+      .regex(/[a-z]/, 'New password must include a lowercase letter.')
+      .regex(/[0-9]/, 'New password must include a number.'),
+  })
+  .strict()
+  .refine((data) => data.currentPassword !== data.newPassword, {
+    message: 'New password must differ from current password.',
+    path: ['newPassword'],
+  });
+
+export const invoiceSettingsSchema = z
+  .object({
+    prefix: z
+      .string()
+      .trim()
+      .min(1, 'Invoice prefix is required.')
+      .max(16)
+      .regex(/^[A-Za-z0-9/_-]+$/, 'Invoice prefix may only contain letters, numbers, -, _, or /.')
+      .optional(),
+    nextInvoiceNumber: z.number().int().min(1).max(9_999_999).optional(),
+    paymentTermsDays: z.number().int().min(0).max(365).optional(),
+    defaultGstRatePct: z.number().min(0).max(100).optional(),
+    showGstinOnInvoice: z.boolean().optional(),
+    autoRemindDueDays: z.number().int().min(0).max(60).optional(),
+    footerNotes: z.string().trim().max(600).optional(),
+  })
+  .strict();
+
+export const businessSettingsUpdateSchema = z
+  .object({
+    companyName: z.string().trim().min(2).max(120).optional(),
+    legalName: z.string().trim().min(2).max(160).optional(),
+    businessType: z.string().trim().min(2).max(64).optional(),
+    industry: z.string().trim().min(2).max(80).optional(),
+    gstin: z.string().trim().max(32).optional(),
+    pan: z.string().trim().max(20).optional(),
+    contactEmail: z.string().trim().email('Invalid business contact email.').max(191).or(z.literal('')).optional(),
+    contactPhone: z.string().trim().max(32).optional(),
+    website: z.string().trim().max(200).optional(),
+    address: z.string().trim().max(300).optional(),
+    city: z.string().trim().max(80).optional(),
+    state: z.string().trim().max(80).optional(),
+    country: z.string().trim().max(80).optional(),
+    defaultCurrency: z.enum(['INR', 'USD', 'EUR', 'GBP']).optional(),
+    financialYear: z.string().trim().min(3).max(32).optional(),
+    invoiceSettings: invoiceSettingsSchema.optional(),
+  })
+  .strict();
+
+export const recordAuditEventSchema = z.object({
+  action: z.enum(AUDIT_ACTION_VALUES),
+  severity: z.enum(['info', 'warning', 'critical']).optional(),
+  entityType: z.string().trim().min(1).max(64),
+  entityId: z.string().trim().max(64).nullable().optional(),
+  summary: z.string().trim().min(3).max(300),
+  actorName: z.string().trim().max(120).optional(),
+  actorEmail: z.string().trim().max(191).optional(),
+  actorRole: z.string().trim().max(32).optional(),
+  metadata: z.record(z.string().max(64), z.unknown()).optional(),
+});
+
+export const listAuditLogsQuerySchema = z.object({
+  action: z.string().trim().max(64).optional(),
+  search: z.string().trim().max(120).optional(),
+  limit: z.coerce.number().int().min(1).max(250).default(100),
+});
+
+export const createSupportTicketSchema = z.object({
+  subject: z.string().trim().min(4, 'Subject must be at least 4 characters.').max(180),
+  category: z.enum([
+    'Account & Security',
+    'Personal Finance',
+    'Business & Invoicing',
+    'AI & Receipt Scanner',
+    'Reports & Exports',
+    'Billing & Plans',
+    'Bug Report',
+    'Other',
+  ]),
+  priority: z.enum(['LOW', 'MEDIUM', 'HIGH', 'URGENT']).default('MEDIUM'),
+  message: z.string().trim().min(10, 'Please include at least 10 characters in your message.').max(4000),
+  contactEmail: z.string().trim().email('Please provide a valid contact email.').max(191),
+});
+
+
+
+

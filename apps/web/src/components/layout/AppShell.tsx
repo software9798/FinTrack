@@ -26,6 +26,7 @@ import {
   Plus,
   Receipt,
   Scale,
+  ScanLine,
   Search,
   Settings,
   ShieldCheck,
@@ -65,6 +66,7 @@ const PERSONAL_GENERAL_NAV: NavItem[] = [
   { label: 'Savings Goals', route: '/goals', icon: Target },
   { label: 'Assets & Liabilities', route: '/assets-liabilities', icon: Scale },
   { label: 'Bills & Payments', route: '/bills', icon: Receipt },
+  { label: 'Receipts & Documents', route: '/documents', icon: ScanLine },
 ];
 
 const PERSONAL_AI_NAV: NavItem[] = [
@@ -91,6 +93,7 @@ const BUSINESS_MGMT_NAV: NavItem[] = [
   { label: 'Products & Services', route: '/business/products', icon: Package },
   { label: 'Invoices & Payments', route: '/business/invoices', icon: FileText },
   { label: 'Bills & Purchases', route: '/business/bills', icon: Receipt },
+  { label: 'Receipts & Documents', route: '/business/documents', icon: ScanLine },
   { label: 'Budgets & Expenses', route: '/business/budgets', icon: Wallet },
   { label: 'Profit & Loss', route: '/business/profit-loss', icon: FileSpreadsheet },
 ];
@@ -110,6 +113,7 @@ const BUSINESS_AI_NAV: NavItem[] = [
 ];
 
 const BUSINESS_SETTINGS_NAV: NavItem[] = [
+  { label: 'Notifications', route: '/notifications', icon: Bell },
   { label: 'Company Settings', route: '/business/company-settings', icon: Settings },
   { label: 'Team Members', route: '/business/team', icon: Users },
   { label: 'Roles & Permissions', route: '/business/roles', icon: KeyRound },

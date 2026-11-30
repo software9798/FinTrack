@@ -1,33 +1,23 @@
-import React, { useMemo, useState } from 'react';
+import React, { useState } from 'react';
 import {
   AlertTriangle,
   KeyRound,
   Lightbulb,
   Plus,
-  Send,
   ShieldCheck,
   Sparkles,
   Trash2,
   TrendingUp,
   Users,
 } from 'lucide-react';
-import {
-  Area,
-  AreaChart,
-  CartesianGrid,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts';
-import { BUSINESS_QUICK_PROMPTS } from '../../../../services/ai/businessAssistant';
-import { AiAssistantBotArt } from '../components/brand/FinTrackLogo';
+import { AiChatWorkspace } from '../components/ai/AiChatWorkspace';
+import { AnomalyDetectionWorkspace } from '../components/ai/AnomalyDetectionWorkspace';
+import { CashFlowForecastWorkspace } from '../components/ai/CashFlowForecastWorkspace';
 import { Button } from '../components/ui/button';
 import { Card } from '../components/ui/card';
 import { Input } from '../components/ui/input';
 import { useFinanceStore } from '../hooks/useFinanceStore';
-import { formatINR } from '../utils/financeCalculations';
-import { BusinessPageHeader, formatMoneyForCompany } from './business/BusinessPageHeader';
+import { BusinessPageHeader } from './business/BusinessPageHeader';
 import { BusinessReportsSuitePage } from './reports/BusinessReportsSuitePage';
 
 // Re-export modular Business Finance Management pages (Modules 1–11)
@@ -59,207 +49,64 @@ export function BusinessTaxGstPage() {
   return <BusinessReportsSuitePage defaultTab="reports" initialReport="gst_summary" />;
 }
 
-/* Business AI Assistant (/business/ai-assistant) */
+/* Business AI Assistant (/business/ai-assistant) — Modules 2 & 6 */
 export function BusinessAiChatPage() {
-  const { activeBusiness, sendBusinessAiPrompt } = useFinanceStore();
-  const [input, setInput] = useState('');
-
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!input.trim()) return;
-    sendBusinessAiPrompt(input);
-    setInput('');
-  };
+  const { activeBusiness } = useFinanceStore();
 
   return (
     <div className="space-y-5">
       <BusinessPageHeader
         icon={Sparkles}
-        title="Business AI Assistant"
-        subtitle={`Conversational CFO advisor scoped exclusively to ${activeBusiness.name}`}
+        title="AI Business Finance Assistant"
+        subtitle={`Gemini CFO advisor & AI financial report generator scoped exclusively to ${activeBusiness.name}`}
       />
-
-      <Card className="p-5">
-        <div className="mb-4 flex flex-wrap gap-2">
-          {BUSINESS_QUICK_PROMPTS.map((q) => (
-            <button
-              key={q.id}
-              type="button"
-              onClick={() => sendBusinessAiPrompt(q.label)}
-              className="rounded-lg border border-violet-300/70 bg-violet-50 px-3 py-1.5 text-xs font-semibold text-violet-700 hover:bg-violet-100 dark:border-violet-400/30 dark:bg-violet-500/15 dark:text-violet-100 dark:hover:bg-violet-500/25 cursor-pointer"
-            >
-              {q.label}
-            </button>
-          ))}
-        </div>
-
-        <div className="max-h-[420px] space-y-3 overflow-y-auto pr-1">
-          {activeBusiness.aiMessages.map((msg) => (
-            <div
-              key={msg.id}
-              className={`rounded-2xl p-4 text-sm ${
-                msg.role === 'user'
-                  ? 'ml-auto max-w-xl bg-violet-600 text-white'
-                  : 'max-w-2xl border border-slate-200 bg-slate-50 text-slate-800 dark:border-violet-400/20 dark:bg-[#111738] dark:text-slate-100'
-              }`}
-            >
-              <div className="flex items-start gap-3">
-                {msg.role === 'assistant' && <AiAssistantBotArt className="h-9 w-9 shrink-0" />}
-                <div className="min-w-0 flex-1">
-                  <p className="leading-relaxed">{msg.content}</p>
-                  {msg.highlights && (
-                    <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
-                      {msg.highlights.map((h) => (
-                        <div
-                          key={h.label}
-                          className="rounded-xl border border-slate-200/80 bg-white/80 px-3 py-2 dark:border-violet-400/20 dark:bg-white/[0.04]"
-                        >
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                            {h.label}
-                          </p>
-                          <p className="font-mono text-sm font-bold text-slate-900 dark:text-white tabular-nums">
-                            {h.value}
-                          </p>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </div>
-            </div>
-          ))}
-        </div>
-
-        <form onSubmit={handleSubmit} className="mt-4 flex items-center gap-2">
-          <Input
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            placeholder={`Ask about ${activeBusiness.name} revenue, invoices, P&L, or cash flow...`}
-          />
-          <Button type="submit">
-            <Send className="h-4 w-4" />
-            Send
-          </Button>
-        </form>
-      </Card>
+      <AiChatWorkspace scope="business" />
     </div>
   );
 }
 
-/* Business Cash Flow Forecast (/business/cash-flow-forecast) */
+/* Business Cash Flow Forecast (/business/cash-flow-forecast) — Module 4 */
 export function BusinessForecastPage() {
-  const { businessKpis, theme } = useFinanceStore();
-
-  const projection = useMemo(() => {
-    const netMonthly = Math.max(25000, businessKpis.netProfit);
-    return ['M+1', 'M+2', 'M+3', 'M+4', 'M+5', 'M+6'].map((month, idx) => ({
-      month,
-      projectedCash: businessKpis.cashBalance + netMonthly * (idx + 1),
-      projectedRev: Math.round(businessKpis.totalRevenue * (1 + 0.05 * (idx + 1))),
-    }));
-  }, [businessKpis]);
+  const { activeBusiness } = useFinanceStore();
 
   return (
     <div className="space-y-5">
       <BusinessPageHeader
         icon={TrendingUp}
         title="Business Cash Flow Forecast"
-        subtitle="6-month treasury projection based on recurring inflows and operating burn"
+        subtitle={`Statistical revenue, operating burn, and liquidity forecast with uncertainty bands for ${activeBusiness.name}`}
       />
-
-      <Card className="p-5">
-        <div className="h-[290px] w-full">
-          <ResponsiveContainer width="100%" height="100%">
-            <AreaChart data={projection}>
-              <CartesianGrid
-                strokeDasharray="3 3"
-                vertical={false}
-                stroke={theme === 'dark' ? 'rgba(139,92,246,0.14)' : 'rgba(148,163,184,0.25)'}
-              />
-              <XAxis dataKey="month" tick={{ fontSize: 11, fill: '#94A3B8' }} axisLine={false} />
-              <YAxis
-                tickFormatter={(v) => formatINR(Number(v), { compact: true })}
-                tick={{ fontSize: 11, fill: '#94A3B8' }}
-                axisLine={false}
-              />
-              <Tooltip formatter={(value) => formatINR(Number(value))} />
-              <Area
-                type="monotone"
-                dataKey="projectedCash"
-                name="Projected Cash Balance"
-                stroke="#22D3EE"
-                fill="rgba(34,211,238,0.18)"
-                strokeWidth={2.5}
-              />
-            </AreaChart>
-          </ResponsiveContainer>
-        </div>
-      </Card>
+      <CashFlowForecastWorkspace scope="business" />
     </div>
   );
 }
 
-/* Business Anomaly Detection (/business/anomaly-detection) */
+/* Business Anomaly Detection (/business/anomaly-detection) — Modules 3 & 5 */
 export function BusinessAnomalyPage() {
   const { activeBusiness } = useFinanceStore();
-  const overdueBills = activeBusiness.bills.filter((b) => b.status === 'overdue');
-  const overdueInvoices = activeBusiness.invoices.filter((i) => i.status === 'overdue');
 
   return (
     <div className="space-y-5">
       <BusinessPageHeader
         icon={AlertTriangle}
         title="Business Anomaly Detection"
-        subtitle="Automated spend spikes, overdue payables, and receivables aging alerts"
+        subtitle={`Isolation Forest outlier detection, duplicate expense screening, and review alerts for ${activeBusiness.name}`}
       />
-
-      <div className="space-y-3">
-        {overdueBills.map((b) => (
-          <Card key={b.id} className="border-rose-500/30 p-4">
-            <p className="text-sm font-semibold text-rose-600 dark:text-rose-400">
-              Overdue Vendor Payable: {b.title} (
-              {formatMoneyForCompany(b.amount, activeBusiness.currency)})
-            </p>
-            <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
-              Vendor: {b.vendorName} · Due {b.dueDate}. Record payment to avoid service interruption.
-            </p>
-          </Card>
-        ))}
-
-        {overdueInvoices.map((inv) => (
-          <Card key={inv.id} className="border-amber-500/30 p-4">
-            <p className="text-sm font-semibold text-amber-600 dark:text-amber-300">
-              Overdue Client Receivable: {inv.invoiceNumber} — {inv.clientName} (
-              {formatMoneyForCompany(inv.balanceDue, activeBusiness.currency)} due)
-            </p>
-            <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
-              Due {inv.dueDate}. Share invoice reminder or record received payment.
-            </p>
-          </Card>
-        ))}
-
-        {overdueBills.length === 0 && overdueInvoices.length === 0 && (
-          <Card className="border-emerald-500/30 p-5">
-            <p className="text-sm font-semibold text-emerald-600 dark:text-emerald-400">
-              No overdue invoices or bills detected for {activeBusiness.name}.
-            </p>
-          </Card>
-        )}
-      </div>
+      <AnomalyDetectionWorkspace scope="business" />
     </div>
   );
 }
 
-/* Business Insights (/business/insights) */
+/* Business Insights (/business/insights) — Module 3 Smart Insights + Health Scorecard */
 export function BusinessInsightsPage() {
-  const { activeBusiness, businessHealth, businessKpis } = useFinanceStore();
+  const { activeBusiness, businessHealth, businessKpis, navigate } = useFinanceStore();
 
   return (
     <div className="space-y-5">
       <BusinessPageHeader
         icon={Lightbulb}
-        title="Business Insights"
-        subtitle="Executive health scorecard, cash runway, and margin benchmarks"
+        title="Business Smart Insights"
+        subtitle={`Executive health scorecard, cash runway, and AI anomaly/trend insights for ${activeBusiness.name}`}
       />
 
       <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
@@ -291,6 +138,24 @@ export function BusinessInsightsPage() {
           </p>
         </Card>
       </div>
+
+      <Card className="flex flex-wrap items-center justify-between gap-3 border-violet-300/60 bg-violet-500/[0.06] p-4 dark:border-violet-400/25">
+        <div className="text-xs text-slate-700 dark:text-slate-200">
+          <p className="font-semibold text-slate-900 dark:text-white">
+            Need a Board-Ready AI Performance Narrative or P&amp;L Explanation?
+          </p>
+          <p className="mt-0.5 text-slate-600 dark:text-slate-300">
+            Open the Business AI Assistant to ask CFO questions or generate verified AI financial
+            reports for {activeBusiness.name}.
+          </p>
+        </div>
+        <Button type="button" size="sm" onClick={() => navigate('/business/ai-assistant')}>
+          <Sparkles className="h-3.5 w-3.5" />
+          Open Business AI &amp; Reports
+        </Button>
+      </Card>
+
+      <AnomalyDetectionWorkspace scope="business" />
     </div>
   );
 }

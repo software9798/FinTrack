@@ -1,8 +1,11 @@
 import { Router } from 'express';
 import { checkDatabaseHealth } from '../config/database';
+import * as aiCtrl from '../controllers/aiIntelligenceController';
 import * as authWorkspaceCtrl from '../controllers/authWorkspaceController';
 import * as businessCtrl from '../controllers/businessController';
+import * as documentCtrl from '../controllers/documentController';
 import * as financeCtrl from '../controllers/financeController';
+import * as systemCtrl from '../controllers/systemController';
 import {
   requireAuth,
   requireBusinessWorkspace,
@@ -10,6 +13,7 @@ import {
   requireWorkspaceAccess,
 } from '../middleware/authMiddleware';
 import {
+  aiRateLimiter,
   authRateLimiter,
   invitationRateLimiter,
   passwordRecoveryRateLimiter,
@@ -18,9 +22,20 @@ import { asyncHandler, validateBody, validateQuery } from '../middleware/validat
 import { sendSuccess } from '../utils/apiResponse';
 import {
   acceptInvitationSchema,
+  aiAnomalyReviewSchema,
+  aiChatRequestSchema,
+  aiForecastQuerySchema,
+  aiGatewayAnalyticsSchema,
+  aiGatewayChatSchema,
+  aiGatewayReportSchema,
+  aiGenerateReportSchema,
+  archiveDocumentSchema,
+  attachDocumentSchema,
   attachmentInputSchema,
+  businessSettingsUpdateSchema,
   changeMemberRoleSchema,
   changePasswordSchema,
+  confirmDocumentSchema,
   contributeGoalApiSchema,
   createAccountApiSchema,
   createAssetApiSchema,
@@ -34,6 +49,7 @@ import {
   createLiabilityApiSchema,
   createPaymentApiSchema,
   createProductApiSchema,
+  createSupportTicketSchema,
   createTransactionApiSchema,
   createTransferApiSchema,
   createVendorApiSchema,
@@ -42,21 +58,29 @@ import {
   exportReportQuerySchema,
   forgotPasswordSchema,
   inviteMemberSchema,
+  listAuditLogsQuerySchema,
+  listDocumentsQuerySchema,
   listTransactionsQuerySchema,
   loginApiSchema,
+  notificationPreferencesSchema,
   payBillApiSchema,
+  personalSettingsUpdateSchema,
   profitLossQuerySchema,
+  recordAuditEventSchema,
   registerApiSchema,
   renderExportBodySchema,
   reportFilterQuerySchema,
   resetPasswordSchema,
+  signedUrlRequestSchema,
   switchWorkspaceSchema,
+  syncNotificationsBodySchema,
   updateAccountApiSchema,
   updateAssetApiSchema,
   updateBillApiSchema,
   updateBudgetApiSchema,
   updateBusinessApiSchema,
   updateCustomerApiSchema,
+  updateDocumentReviewSchema,
   updateGoalApiSchema,
   updateInvoiceApiSchema,
   updateLiabilityApiSchema,
@@ -65,6 +89,7 @@ import {
   updateTransactionApiSchema,
   updateVendorApiSchema,
   verifyEmailSchema,
+  workspaceChangePasswordSchema,
 } from '../validators/apiValidators';
 
 const ADMIN_WRITE_ROLES = ['OWNER', 'ADMIN'] as const;
@@ -108,7 +133,10 @@ v1Router.get(
         '/bills',
         '/analytics',
         '/reports',
+        '/ai',
+        '/documents',
         '/notifications',
+        '/system',
       ],
     });
   })
@@ -697,11 +725,332 @@ reportsRouter.get(
 v1Router.use('/reports', reportsRouter);
 
 /* ============================================================================
- * 19. /notifications
+ * 19. /ai (Advanced AI Finance Intelligence — Strictly Scoped Personal & Business)
+ * ========================================================================== */
+const aiRouter = Router();
+
+// Server-side AI Gateway for live workspace preview (Zod-enforced strict scope union; API keys remain server-only)
+aiRouter.post(
+  '/gateway/chat',
+  aiRateLimiter,
+  validateBody(aiGatewayChatSchema),
+  asyncHandler(aiCtrl.gatewayAiChat)
+);
+aiRouter.post(
+  '/gateway/forecast',
+  validateBody(aiGatewayAnalyticsSchema),
+  asyncHandler(aiCtrl.gatewayForecast)
+);
+aiRouter.post(
+  '/gateway/anomalies',
+  validateBody(aiGatewayAnalyticsSchema),
+  asyncHandler(aiCtrl.gatewayAnomalies)
+);
+aiRouter.post(
+  '/gateway/insights',
+  validateBody(aiGatewayAnalyticsSchema),
+  asyncHandler(aiCtrl.gatewayInsights)
+);
+aiRouter.post(
+  '/gateway/report',
+  aiRateLimiter,
+  validateBody(aiGatewayReportSchema),
+  asyncHandler(aiCtrl.gatewayGenerateReport)
+);
+
+// Authenticated Personal Finance AI (Personal Workspace ONLY — ZERO Business data)
+const personalAiRouter = Router();
+personalAiRouter.use(requireAuth, requireWorkspaceAccess(), requirePersonalWorkspace);
+personalAiRouter.post(
+  '/chat',
+  aiRateLimiter,
+  validateBody(aiChatRequestSchema),
+  asyncHandler(aiCtrl.personalAiChat)
+);
+personalAiRouter.get('/conversations', asyncHandler(aiCtrl.listPersonalConversations));
+personalAiRouter.get('/insights', asyncHandler(aiCtrl.getPersonalInsights));
+personalAiRouter.get(
+  '/forecast',
+  validateQuery(aiForecastQuerySchema),
+  asyncHandler(aiCtrl.getPersonalForecast)
+);
+personalAiRouter.get('/anomalies', asyncHandler(aiCtrl.getPersonalAnomalies));
+personalAiRouter.patch(
+  '/anomalies/:id/review',
+  validateBody(aiAnomalyReviewSchema),
+  asyncHandler(aiCtrl.reviewPersonalAnomaly)
+);
+personalAiRouter.post(
+  '/reports/generate',
+  aiRateLimiter,
+  validateBody(aiGenerateReportSchema),
+  asyncHandler(aiCtrl.generatePersonalAiReport)
+);
+aiRouter.use('/personal', personalAiRouter);
+
+// Authenticated Business Finance AI (Authorized Business Workspace ONLY — ZERO Personal or other Company data)
+const businessAiRouter = Router();
+businessAiRouter.use(requireAuth, requireWorkspaceAccess(), requireBusinessWorkspace);
+businessAiRouter.post(
+  '/chat',
+  aiRateLimiter,
+  validateBody(aiChatRequestSchema),
+  asyncHandler(aiCtrl.businessAiChat)
+);
+businessAiRouter.get('/conversations', asyncHandler(aiCtrl.listBusinessConversations));
+businessAiRouter.get('/insights', asyncHandler(aiCtrl.getBusinessInsights));
+businessAiRouter.get(
+  '/forecast',
+  validateQuery(aiForecastQuerySchema),
+  asyncHandler(aiCtrl.getBusinessForecast)
+);
+businessAiRouter.get('/anomalies', asyncHandler(aiCtrl.getBusinessAnomalies));
+businessAiRouter.patch(
+  '/anomalies/:id/review',
+  requireWorkspaceAccess([...ACCOUNTING_WRITE_ROLES]),
+  validateBody(aiAnomalyReviewSchema),
+  asyncHandler(aiCtrl.reviewBusinessAnomaly)
+);
+businessAiRouter.post(
+  '/reports/generate',
+  aiRateLimiter,
+  validateBody(aiGenerateReportSchema),
+  asyncHandler(aiCtrl.generateBusinessAiReport)
+);
+aiRouter.use('/business', businessAiRouter);
+
+v1Router.use('/ai', aiRouter);
+
+/* ============================================================================
+ * 20. /documents (AI Receipt Scanner & Private Document Management)
+ * ========================================================================== */
+const documentsRouter = Router();
+
+// Short-lived HMAC-SHA256 signed binary stream (inline preview or attachment download)
+documentsRouter.get('/signed/:token', asyncHandler(documentCtrl.serveSignedDocument));
+
+// Strictly workspace-isolated live preview endpoints (X-Workspace-Scope + X-Workspace-Key verified)
+const workspaceDocumentsRouter = Router();
+workspaceDocumentsRouter.post(
+  '/upload',
+  aiRateLimiter,
+  documentCtrl.documentUploadMiddleware,
+  asyncHandler(documentCtrl.workspaceUploadDocument)
+);
+workspaceDocumentsRouter.get(
+  '/',
+  validateQuery(listDocumentsQuerySchema),
+  asyncHandler(documentCtrl.workspaceListDocuments)
+);
+workspaceDocumentsRouter.get('/:id', asyncHandler(documentCtrl.workspaceGetDocument));
+workspaceDocumentsRouter.post(
+  '/:id/extract',
+  aiRateLimiter,
+  asyncHandler(documentCtrl.workspaceExtractDocument)
+);
+workspaceDocumentsRouter.patch(
+  '/:id',
+  validateBody(updateDocumentReviewSchema),
+  asyncHandler(documentCtrl.workspaceUpdateDocumentReview)
+);
+workspaceDocumentsRouter.post(
+  '/:id/confirm',
+  validateBody(confirmDocumentSchema),
+  asyncHandler(documentCtrl.workspaceConfirmDocument)
+);
+workspaceDocumentsRouter.post(
+  '/:id/attach',
+  validateBody(attachDocumentSchema),
+  asyncHandler(documentCtrl.workspaceAttachDocument)
+);
+workspaceDocumentsRouter.post(
+  '/:id/signed-url',
+  validateBody(signedUrlRequestSchema),
+  asyncHandler(documentCtrl.workspaceCreateSignedUrl)
+);
+workspaceDocumentsRouter.post(
+  '/:id/archive',
+  validateBody(archiveDocumentSchema),
+  asyncHandler(documentCtrl.workspaceArchiveDocument)
+);
+documentsRouter.use('/workspace', workspaceDocumentsRouter);
+
+// Authenticated Prisma MySQL Document Vault & Receipt Scanner (verified workspace ownership)
+const authDocumentsRouter = Router();
+authDocumentsRouter.use(requireAuth, requireWorkspaceAccess());
+authDocumentsRouter.post(
+  '/upload',
+  aiRateLimiter,
+  requireWorkspaceAccess([...ACCOUNTING_WRITE_ROLES]),
+  documentCtrl.documentUploadMiddleware,
+  asyncHandler(documentCtrl.uploadAuthDocument)
+);
+authDocumentsRouter.get(
+  '/',
+  validateQuery(listDocumentsQuerySchema),
+  asyncHandler(documentCtrl.listAuthDocuments)
+);
+authDocumentsRouter.get('/:id', asyncHandler(documentCtrl.getAuthDocument));
+authDocumentsRouter.patch(
+  '/:id',
+  requireWorkspaceAccess([...ACCOUNTING_WRITE_ROLES]),
+  validateBody(updateDocumentReviewSchema),
+  asyncHandler(documentCtrl.updateAuthDocumentReview)
+);
+authDocumentsRouter.post(
+  '/:id/confirm',
+  requireWorkspaceAccess([...ACCOUNTING_WRITE_ROLES]),
+  validateBody(confirmDocumentSchema),
+  asyncHandler(documentCtrl.confirmAuthDocument)
+);
+authDocumentsRouter.post(
+  '/:id/attach',
+  requireWorkspaceAccess([...ACCOUNTING_WRITE_ROLES]),
+  validateBody(attachDocumentSchema),
+  asyncHandler(documentCtrl.attachAuthDocument)
+);
+authDocumentsRouter.post(
+  '/:id/signed-url',
+  validateBody(signedUrlRequestSchema),
+  asyncHandler(documentCtrl.createAuthSignedUrl)
+);
+authDocumentsRouter.post(
+  '/:id/archive',
+  requireWorkspaceAccess([...ACCOUNTING_WRITE_ROLES]),
+  validateBody(archiveDocumentSchema),
+  asyncHandler(documentCtrl.archiveAuthDocument)
+);
+documentsRouter.use('/', authDocumentsRouter);
+
+v1Router.use('/documents', documentsRouter);
+
+/* ============================================================================
+ * 21. /notifications
  * ========================================================================== */
 const notificationsRouter = Router();
 notificationsRouter.use(requireAuth);
 notificationsRouter.get('/', asyncHandler(authWorkspaceCtrl.listNotifications));
+notificationsRouter.get(
+  '/preferences',
+  requireWorkspaceAccess(),
+  asyncHandler(systemCtrl.authGetNotificationPreferences)
+);
+notificationsRouter.put(
+  '/preferences',
+  requireWorkspaceAccess(),
+  validateBody(notificationPreferencesSchema),
+  asyncHandler(systemCtrl.authUpdateNotificationPreferences)
+);
 notificationsRouter.patch('/:id/read', asyncHandler(authWorkspaceCtrl.markNotificationRead));
 notificationsRouter.post('/read-all', asyncHandler(authWorkspaceCtrl.markAllNotificationsRead));
 v1Router.use('/notifications', notificationsRouter);
+
+/* ============================================================================
+ * 22. /system (Notifications, Settings, Audit Logs, Sessions, Help & Support)
+ * ========================================================================== */
+const systemRouter = Router();
+
+// Safe application metadata & security posture (no secrets exposed)
+systemRouter.get('/app-info', asyncHandler(systemCtrl.getApplicationInfo));
+
+// Strictly workspace-isolated live endpoints (X-Workspace-Scope + X-Workspace-Key verified)
+const wsSystemRouter = Router();
+wsSystemRouter.get('/notifications', asyncHandler(systemCtrl.workspaceListNotifications));
+wsSystemRouter.post(
+  '/notifications/sync',
+  validateBody(syncNotificationsBodySchema),
+  asyncHandler(systemCtrl.workspaceSyncNotifications)
+);
+wsSystemRouter.patch(
+  '/notifications/:id/read',
+  asyncHandler(systemCtrl.workspaceMarkNotificationRead)
+);
+wsSystemRouter.post(
+  '/notifications/read-all',
+  asyncHandler(systemCtrl.workspaceMarkAllNotificationsRead)
+);
+wsSystemRouter.put(
+  '/notifications/preferences',
+  validateBody(notificationPreferencesSchema),
+  asyncHandler(systemCtrl.workspaceUpdateNotificationPreferences)
+);
+
+wsSystemRouter.get('/personal-settings', asyncHandler(systemCtrl.workspaceGetPersonalSettings));
+wsSystemRouter.put(
+  '/personal-settings',
+  validateBody(personalSettingsUpdateSchema),
+  asyncHandler(systemCtrl.workspaceUpdatePersonalSettings)
+);
+wsSystemRouter.post(
+  '/change-password',
+  passwordRecoveryRateLimiter,
+  validateBody(workspaceChangePasswordSchema),
+  asyncHandler(systemCtrl.workspaceChangePassword)
+);
+
+wsSystemRouter.get('/business-settings', asyncHandler(systemCtrl.workspaceGetBusinessSettings));
+wsSystemRouter.put(
+  '/business-settings',
+  validateBody(businessSettingsUpdateSchema),
+  asyncHandler(systemCtrl.workspaceUpdateBusinessSettings)
+);
+
+wsSystemRouter.get('/sessions', asyncHandler(systemCtrl.workspaceListSessions));
+wsSystemRouter.delete('/sessions/:sessionId', asyncHandler(systemCtrl.workspaceRevokeSession));
+wsSystemRouter.post(
+  '/sessions/revoke-others',
+  asyncHandler(systemCtrl.workspaceRevokeOtherSessions)
+);
+
+wsSystemRouter.get(
+  '/audit-logs',
+  validateQuery(listAuditLogsQuerySchema),
+  asyncHandler(systemCtrl.workspaceListAuditLogs)
+);
+wsSystemRouter.post(
+  '/audit-logs',
+  validateBody(recordAuditEventSchema),
+  asyncHandler(systemCtrl.workspaceRecordAuditLog)
+);
+
+wsSystemRouter.get('/support-tickets', asyncHandler(systemCtrl.workspaceListSupportTickets));
+wsSystemRouter.post(
+  '/support-tickets',
+  validateBody(createSupportTicketSchema),
+  asyncHandler(systemCtrl.workspaceCreateSupportTicket)
+);
+
+systemRouter.use('/workspace', wsSystemRouter);
+
+// Authenticated Prisma MySQL system routes (enforces requireAuth + requireWorkspaceAccess + RBAC)
+const authSystemRouter = Router();
+authSystemRouter.use(requireAuth, requireWorkspaceAccess());
+authSystemRouter.get(
+  '/audit-logs',
+  validateQuery(listAuditLogsQuerySchema),
+  asyncHandler(systemCtrl.authListAuditLogs)
+);
+authSystemRouter.get(
+  '/business-settings',
+  requireBusinessWorkspace,
+  asyncHandler(systemCtrl.authGetBusinessInvoiceSettings)
+);
+authSystemRouter.put(
+  '/business-settings',
+  requireWorkspaceAccess([...ADMIN_WRITE_ROLES]),
+  requireBusinessWorkspace,
+  validateBody(businessSettingsUpdateSchema),
+  asyncHandler(systemCtrl.authUpdateBusinessInvoiceSettings)
+);
+authSystemRouter.get('/support-tickets', asyncHandler(systemCtrl.authListSupportTickets));
+authSystemRouter.post(
+  '/support-tickets',
+  validateBody(createSupportTicketSchema),
+  asyncHandler(systemCtrl.authCreateSupportTicket)
+);
+systemRouter.use('/', authSystemRouter);
+
+v1Router.use('/system', systemRouter);
+
+
+

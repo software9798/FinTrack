@@ -41,6 +41,7 @@ import {
   RolesPermissionsPage,
   TeamMembersPage,
 } from './pages/BusinessSubPages';
+import { BusinessDocumentsPage, PersonalDocumentsPage } from './pages/DocumentsPage';
 import { GoalsPage } from './pages/GoalsPage';
 import {
   AnomalyDetectionPage,
@@ -79,6 +80,8 @@ function FinTrackRouter() {
         return <BusinessInvoicesPage />;
       case '/business/bills':
         return <BusinessBillsPage />;
+      case '/business/documents':
+        return <BusinessDocumentsPage />;
       case '/business/budgets':
         return <BusinessBudgetsPage />;
       case '/business/profit-loss':
@@ -117,6 +120,8 @@ function FinTrackRouter() {
         return <AssetsLiabilitiesPage />;
       case '/bills':
         return <BillsPage />;
+      case '/documents':
+        return <PersonalDocumentsPage />;
       case '/invoices':
         return <InvoicesPage />;
       case '/customers':

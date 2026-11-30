@@ -1,0 +1,318 @@
+import { Type, type Content, type Schema } from '@google/genai';
+import {
+  normalizeSuggestedCategory,
+  type AllowedDocumentMime,
+  type DocumentKindValue,
+  type WorkspaceScopeValue,
+} from './documentSecurity';
+import {
+  GeminiServiceError,
+  generateGeminiStructuredJsonWithRetry,
+} from './geminiClient';
+import type { ExtractedLineItem } from './privateDocumentStorage';
+
+export interface ReceiptExtractionResult {
+  merchantName: string | null;
+  transactionDate: string | null; // YYYY-MM-DD
+  totalAmount: number | null;
+  taxAmount: number | null;
+  currency: string;
+  invoiceNumber: string | null;
+  lineItems: ExtractedLineItem[];
+  suggestedCategory: string;
+  suggestedWorkspaceScope: WorkspaceScopeValue;
+  documentKind: DocumentKindValue;
+  confidence: number;
+  summary: string;
+}
+
+const RECEIPT_EXTRACTION_SCHEMA: Schema = {
+  type: Type.OBJECT,
+  properties: {
+    merchantName: {
+      type: Type.STRING,
+      nullable: true,
+      description: 'Store, vendor, restaurant, or supplier name printed on the document.',
+    },
+    transactionDate: {
+      type: Type.STRING,
+      nullable: true,
+      description: 'Transaction or invoice date normalized strictly to YYYY-MM-DD, or null if absent.',
+    },
+    totalAmount: {
+      type: Type.NUMBER,
+      nullable: true,
+      description: 'Final grand total amount paid or payable as a positive number.',
+    },
+    taxAmount: {
+      type: Type.NUMBER,
+      nullable: true,
+      description: 'Total tax / GST / VAT / sales tax amount if shown, else null.',
+    },
+    currency: {
+      type: Type.STRING,
+      description: '3-letter ISO currency code such as INR, USD, EUR, GBP.',
+    },
+    invoiceNumber: {
+      type: Type.STRING,
+      nullable: true,
+      description: 'Invoice number, receipt number, or bill reference if printed on the document.',
+    },
+    documentKind: {
+      type: Type.STRING,
+      enum: [
+        'RECEIPT_IMAGE',
+        'SHOPPING_BILL',
+        'EXPENSE_RECEIPT',
+        'BUSINESS_PURCHASE_INVOICE',
+        'PDF_DOCUMENT',
+        'OTHER',
+      ],
+      description: 'Document classification based on the uploaded content.',
+    },
+    suggestedCategory: {
+      type: Type.STRING,
+      description:
+        'Best financial category from: Food, Shopping, Travel, Utilities, Office Expenses, Purchases, Transport, Entertainment, Marketing, Salaries, Others.',
+    },
+    suggestedWorkspaceScope: {
+      type: Type.STRING,
+      enum: ['personal', 'business'],
+      description:
+        'Suggested workspace: "business" for GST/B2B purchase invoices, corporate software, office supplies, vendor bills; "personal" for personal dining, groceries, retail, household utilities.',
+    },
+    confidence: {
+      type: Type.NUMBER,
+      description: 'Confidence score between 0 and 1 for the extracted fields.',
+    },
+    summary: {
+      type: Type.STRING,
+      description: 'Concise 1-sentence factual summary of what the receipt or invoice shows.',
+    },
+    lineItems: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          description: { type: Type.STRING },
+          quantity: { type: Type.NUMBER },
+          unitPrice: { type: Type.NUMBER },
+          lineTotal: { type: Type.NUMBER },
+        },
+        required: ['description', 'quantity', 'unitPrice', 'lineTotal'],
+      },
+      description: 'Itemized lines found on the receipt or invoice.',
+    },
+  },
+  required: [
+    'currency',
+    'documentKind',
+    'suggestedCategory',
+    'suggestedWorkspaceScope',
+    'confidence',
+    'summary',
+    'lineItems',
+  ],
+};
+
+function sanitizeIsoDate(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    const parsed = new Date(`${trimmed}T00:00:00Z`);
+    if (!Number.isNaN(parsed.getTime())) {
+      return trimmed;
+    }
+  }
+  return null;
+}
+
+function sanitizeMoney(raw: unknown): number | null {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) return null;
+  return Math.round(raw * 100) / 100;
+}
+
+function sanitizeCurrency(raw: unknown, fallbackCurrency: string): string {
+  if (typeof raw === 'string') {
+    const upper = raw.trim().toUpperCase();
+    if (/^[A-Z]{3}$/.test(upper)) return upper;
+    if (raw.includes('₹') || upper.includes('RS')) return 'INR';
+    if (raw.includes('$')) return 'USD';
+    if (raw.includes('€')) return 'EUR';
+    if (raw.includes('£')) return 'GBP';
+  }
+  return fallbackCurrency || 'INR';
+}
+
+function sanitizeDocumentKind(raw: unknown, mimeType: AllowedDocumentMime): DocumentKindValue {
+  const valid: DocumentKindValue[] = [
+    'RECEIPT_IMAGE',
+    'SHOPPING_BILL',
+    'EXPENSE_RECEIPT',
+    'BUSINESS_PURCHASE_INVOICE',
+    'PDF_DOCUMENT',
+    'OTHER',
+  ];
+  if (typeof raw === 'string' && valid.includes(raw as DocumentKindValue)) {
+    return raw as DocumentKindValue;
+  }
+  return mimeType === 'application/pdf' ? 'PDF_DOCUMENT' : 'RECEIPT_IMAGE';
+}
+
+function sanitizeLineItems(raw: unknown): ExtractedLineItem[] {
+  if (!Array.isArray(raw)) return [];
+  const items: ExtractedLineItem[] = [];
+  for (const entry of raw.slice(0, 40)) {
+    if (!entry || typeof entry !== 'object') continue;
+    const obj = entry as Record<string, unknown>;
+    const description =
+      typeof obj.description === 'string' ? obj.description.trim().slice(0, 180) : '';
+    if (!description) continue;
+    const quantity =
+      typeof obj.quantity === 'number' && Number.isFinite(obj.quantity) && obj.quantity > 0
+        ? Math.round(obj.quantity * 1000) / 1000
+        : 1;
+    const lineTotal = sanitizeMoney(obj.lineTotal) ?? 0;
+    const unitPrice =
+      sanitizeMoney(obj.unitPrice) ?? (quantity > 0 ? Math.round((lineTotal / quantity) * 100) / 100 : 0);
+    items.push({
+      description,
+      quantity,
+      unitPrice,
+      lineTotal: lineTotal || Math.round(quantity * unitPrice * 100) / 100,
+    });
+  }
+  return items;
+}
+
+/**
+ * Performs REAL multimodal OCR & structured receipt/invoice extraction using Gemini.
+ * Never returns fabricated/fake data — throws cleanly on API/parse failure so the
+ * document transitions to FAILED status and can be retried or reviewed transparently.
+ */
+export async function extractReceiptWithGemini(params: {
+  fileBuffer: Buffer;
+  mimeType: AllowedDocumentMime;
+  fileName: string;
+  activeWorkspaceScope: WorkspaceScopeValue;
+  defaultCurrency?: string;
+  availableCategories?: string[];
+}): Promise<ReceiptExtractionResult> {
+  const defaultCurrency = params.defaultCurrency || 'INR';
+  const base64Data = params.fileBuffer.toString('base64');
+
+  const systemInstruction = [
+    'You are FinTrack OCR & Financial Document Extraction Engine.',
+    'Extract ONLY facts visibly present in the uploaded receipt image, shopping bill, expense receipt, business purchase invoice, or PDF document.',
+    'NEVER invent, fabricate, or hallucinate amounts, merchants, invoice numbers, or line items that are not readable in the document.',
+    'If a field cannot be read from the document, return null for that field.',
+    'Normalize dates strictly to YYYY-MM-DD. Return numeric totals without currency symbols.',
+    'For suggestedCategory, pick the single most accurate category from: Food, Shopping, Travel, Utilities, Office Expenses, Purchases, Transport, Entertainment, Marketing, Salaries, Others.',
+    'For suggestedWorkspaceScope, return "business" if the document is a B2B purchase invoice, GST tax invoice, vendor bill, corporate SaaS/cloud/office supply bill, or addressed to a company; otherwise return "personal".',
+  ].join(' ');
+
+  const userPrompt = [
+    `Analyze the attached uploaded document ("${params.fileName}", MIME: ${params.mimeType}).`,
+    `The user is currently in their "${params.activeWorkspaceScope}" workspace (default currency: ${defaultCurrency}).`,
+    params.availableCategories && params.availableCategories.length > 0
+      ? `Workspace categories include: ${params.availableCategories.join(', ')}.`
+      : '',
+    'Extract merchantName, transactionDate, totalAmount, taxAmount, currency, invoiceNumber, lineItems, documentKind, suggestedCategory, suggestedWorkspaceScope, confidence (0..1), and a 1-sentence summary strictly as JSON matching the schema.',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const contents: Content[] = [
+    {
+      role: 'user',
+      parts: [
+        {
+          inlineData: {
+            mimeType: params.mimeType,
+            data: base64Data,
+          },
+        },
+        { text: userPrompt },
+      ],
+    },
+  ];
+
+  const response = await generateGeminiStructuredJsonWithRetry({
+    contents,
+    systemInstruction,
+    responseSchema: RECEIPT_EXTRACTION_SCHEMA,
+    maxRetries: 1,
+  });
+
+  const rawText = (response.text ?? '').trim();
+  if (!rawText) {
+    throw new GeminiServiceError(
+      'GEMINI_UPSTREAM_ERROR',
+      'Gemini returned an empty extraction response for this document.',
+      502
+    );
+  }
+
+  let parsed: Record<string, unknown>;
+  try {
+    const cleanedJson = rawText.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '');
+    const obj = JSON.parse(cleanedJson);
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+      throw new Error('Root JSON value is not an object');
+    }
+    parsed = obj as Record<string, unknown>;
+  } catch {
+    throw new GeminiServiceError(
+      'GEMINI_UPSTREAM_ERROR',
+      'Could not parse structured receipt data from Gemini response.',
+      502
+    );
+  }
+
+  const suggestedWorkspaceScope: WorkspaceScopeValue =
+    parsed.suggestedWorkspaceScope === 'business' || parsed.suggestedWorkspaceScope === 'personal'
+      ? parsed.suggestedWorkspaceScope
+      : params.activeWorkspaceScope;
+
+  const merchantName =
+    typeof parsed.merchantName === 'string' && parsed.merchantName.trim().length > 0
+      ? parsed.merchantName.trim().slice(0, 140)
+      : null;
+
+  const invoiceNumber =
+    typeof parsed.invoiceNumber === 'string' && parsed.invoiceNumber.trim().length > 0
+      ? parsed.invoiceNumber.trim().slice(0, 64)
+      : null;
+
+  const confidenceRaw =
+    typeof parsed.confidence === 'number' && Number.isFinite(parsed.confidence)
+      ? parsed.confidence
+      : 0.75;
+  const confidence = Math.max(0, Math.min(1, Math.round(confidenceRaw * 1000) / 1000));
+
+  const summary =
+    typeof parsed.summary === 'string' && parsed.summary.trim().length > 0
+      ? parsed.summary.trim().slice(0, 320)
+      : merchantName
+        ? `Extracted document from ${merchantName}.`
+        : 'Document scanned and ready for review.';
+
+  return {
+    merchantName,
+    transactionDate: sanitizeIsoDate(parsed.transactionDate),
+    totalAmount: sanitizeMoney(parsed.totalAmount),
+    taxAmount: sanitizeMoney(parsed.taxAmount),
+    currency: sanitizeCurrency(parsed.currency, defaultCurrency),
+    invoiceNumber,
+    lineItems: sanitizeLineItems(parsed.lineItems),
+    suggestedCategory: normalizeSuggestedCategory(
+      typeof parsed.suggestedCategory === 'string' ? parsed.suggestedCategory : undefined,
+      params.activeWorkspaceScope,
+      params.availableCategories
+    ),
+    suggestedWorkspaceScope,
+    documentKind: sanitizeDocumentKind(parsed.documentKind, params.mimeType),
+    confidence,
+    summary,
+  };
+}

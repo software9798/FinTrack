@@ -31,6 +31,7 @@ export type BusinessRoute =
   | '/business/products'
   | '/business/invoices'
   | '/business/bills'
+  | '/business/documents'
   | '/business/budgets'
   | '/business/profit-loss'
   | '/business/reports'
