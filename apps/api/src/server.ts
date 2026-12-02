@@ -3,6 +3,7 @@ import { disconnectDatabase } from './config/database';
 import { serverEnv } from './config/env';
 import { csrfProtectionMiddleware } from './middleware/csrfMiddleware';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler';
+import { securityHeadersMiddleware } from './middleware/securityHeadersMiddleware';
 import { v1Router } from './routes/v1Router';
 
 /**
@@ -18,7 +19,7 @@ function corsMiddleware(req: Request, res: Response, next: NextFunction): void {
     res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
     res.setHeader(
       'Access-Control-Allow-Headers',
-      'Content-Type,Authorization,X-Workspace-Id,X-Requested-With'
+      'Content-Type,Authorization,X-Workspace-Id,X-Workspace-Scope,X-Workspace-Key,X-Workspace-Name,X-Workspace-Currency,X-Workspace-Role,X-Requested-With'
     );
   }
 
@@ -34,6 +35,7 @@ export function createApiApp() {
   const app = express();
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
+  app.use(securityHeadersMiddleware);
   app.use(corsMiddleware);
   app.use(express.json({ limit: '1mb' }));
   app.use('/api/v1', csrfProtectionMiddleware, v1Router);

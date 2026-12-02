@@ -21,6 +21,7 @@ import type {
   SavingsGoal,
   Transaction,
 } from '../types/finance';
+import { resolveApiUrl } from './apiBaseUrl';
 
 export interface FinanceBootstrapPayload {
   meta: typeof DEMO_DATA_METADATA;
@@ -116,7 +117,7 @@ export const financeApiClient = {
       headers.set('X-Workspace-Id', wsId);
     }
 
-    const response = await fetch(`${API_BASE_URL}${path}`, {
+    const response = await fetch(resolveApiUrl(`${API_BASE_URL}${path}`), {
       ...init,
       credentials: 'include',
       headers,
@@ -181,6 +182,18 @@ export const financeApiClient = {
   changePassword(body: { currentPassword: string; newPassword: string }) {
     return this.request<{ changed: boolean }>('/auth/change-password', {
       method: 'POST',
+      body: JSON.stringify(body),
+    });
+  },
+
+  updateProfile(body: {
+    fullName?: string;
+    phone?: string;
+    timezone?: string;
+    preferredCurrency?: string;
+  }) {
+    return this.request<Record<string, unknown>>('/users/me', {
+      method: 'PATCH',
       body: JSON.stringify(body),
     });
   },

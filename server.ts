@@ -6,6 +6,7 @@ import { createServer as createViteServer } from 'vite';
 import { disconnectDatabase } from './apps/api/src/config/database';
 import { csrfProtectionMiddleware } from './apps/api/src/middleware/csrfMiddleware';
 import { errorHandler, notFoundHandler } from './apps/api/src/middleware/errorHandler';
+import { securityHeadersMiddleware } from './apps/api/src/middleware/securityHeadersMiddleware';
 import { v1Router } from './apps/api/src/routes/v1Router';
 
 dotenv.config();
@@ -16,10 +17,11 @@ const __dirname = path.dirname(__filename);
 async function startServer() {
   const app = express();
   const isProd = process.env.NODE_ENV === 'production';
-  const port = Number(process.env.FINTRACK_PORT || 3000);
+  const port = Number(process.env.FINTRACK_PORT || process.env.PORT || 3000);
 
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
+  app.use(securityHeadersMiddleware);
   app.use(express.json({ limit: '1mb' }));
 
   // Mount FinTrack REST API v1 with CSRF guard for cookie-authenticated mutations

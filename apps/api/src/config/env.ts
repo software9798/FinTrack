@@ -114,7 +114,7 @@ export function loadServerEnv(): ServerEnv {
 
   return {
     nodeEnv: process.env.NODE_ENV || 'development',
-    apiPort: Number(process.env.API_PORT || 4000),
+    apiPort: Number(process.env.API_PORT || process.env.PORT || 4000),
     databaseUrl: parsedDb.url,
     databaseInvalidReason: parsedDb.invalidReason,
     appUrl: process.env.APP_URL?.trim(),

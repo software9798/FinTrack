@@ -1,3 +1,5 @@
+import { resolveApiUrl } from './apiBaseUrl';
+
 export type SystemWorkspaceScope = 'personal' | 'business';
 
 export interface SystemWorkspaceHeaders {
@@ -205,6 +207,7 @@ export class SystemApiError extends Error {
 function buildHeaders(ctx?: SystemWorkspaceHeaders): Record<string, string> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
+    'X-Requested-With': 'FinTrack-Web',
   };
   if (ctx) {
     headers['X-Workspace-Scope'] = ctx.scope;
@@ -220,7 +223,7 @@ async function requestJson<T>(
   url: string,
   options: { method?: string; ctx?: SystemWorkspaceHeaders; body?: unknown } = {}
 ): Promise<T> {
-  const res = await fetch(url, {
+  const res = await fetch(resolveApiUrl(url), {
     method: options.method ?? 'GET',
     credentials: 'include',
     headers: buildHeaders(options.ctx),

@@ -1,3 +1,5 @@
+import { resolveApiUrl } from './apiBaseUrl';
+
 export type DocumentProcessingStatus =
   | 'UPLOADED'
   | 'PROCESSING'
@@ -120,6 +122,13 @@ async function parseEnvelope<T>(res: Response): Promise<T> {
   return payload.data;
 }
 
+function normalizeDocumentUrls(doc: DocumentRecordDto): DocumentRecordDto {
+  return {
+    ...doc,
+    previewUrl: doc.previewUrl ? resolveApiUrl(doc.previewUrl) : doc.previewUrl,
+  };
+}
+
 export async function listWorkspaceDocuments(
   ws: WorkspaceDocumentHeaders,
   filters?: {
@@ -145,11 +154,18 @@ export async function listWorkspaceDocuments(
   if (filters?.to) params.set('to', filters.to);
 
   const qs = params.toString();
-  const res = await fetch(`/api/v1/documents/workspace${qs ? `?${qs}` : ''}`, {
+  const res = await fetch(resolveApiUrl(`/api/v1/documents/workspace${qs ? `?${qs}` : ''}`), {
     method: 'GET',
+    credentials: 'include',
     headers: buildHeaders(ws),
   });
-  return parseEnvelope(res);
+  const data = await parseEnvelope<{
+    workspaceScope: 'personal' | 'business';
+    workspaceName: string;
+    summary: DocumentListSummary;
+    documents: DocumentRecordDto[];
+  }>(res);
+  return { ...data, documents: data.documents.map(normalizeDocumentUrls) };
 }
 
 export async function uploadWorkspaceDocument(
@@ -177,12 +193,18 @@ export async function uploadWorkspaceDocument(
     formData.append('availableCategories', JSON.stringify(params.availableCategories));
   }
 
-  const res = await fetch('/api/v1/documents/workspace/upload', {
+  const res = await fetch(resolveApiUrl('/api/v1/documents/workspace/upload'), {
     method: 'POST',
+    credentials: 'include',
     headers: buildHeaders(ws, false),
     body: formData,
   });
-  return parseEnvelope(res);
+  const data = await parseEnvelope<{
+    document: DocumentRecordDto;
+    statusTimeline: DocumentProcessingStatus[];
+    extractionError?: string;
+  }>(res);
+  return { ...data, document: normalizeDocumentUrls(data.document) };
 }
 
 export async function retryWorkspaceDocumentExtraction(
@@ -190,14 +212,19 @@ export async function retryWorkspaceDocumentExtraction(
   documentId: string,
   availableCategories?: string[]
 ): Promise<{ document: DocumentRecordDto; extractionError?: string }> {
-  const res = await fetch(`/api/v1/documents/workspace/${encodeURIComponent(documentId)}/extract`, {
-    method: 'POST',
-    headers: buildHeaders(ws, true),
-    body: JSON.stringify({
-      availableCategories: availableCategories ? JSON.stringify(availableCategories) : undefined,
-    }),
-  });
-  return parseEnvelope(res);
+  const res = await fetch(
+    resolveApiUrl(`/api/v1/documents/workspace/${encodeURIComponent(documentId)}/extract`),
+    {
+      method: 'POST',
+      credentials: 'include',
+      headers: buildHeaders(ws, true),
+      body: JSON.stringify({
+        availableCategories: availableCategories ? JSON.stringify(availableCategories) : undefined,
+      }),
+    }
+  );
+  const data = await parseEnvelope<{ document: DocumentRecordDto; extractionError?: string }>(res);
+  return { ...data, document: normalizeDocumentUrls(data.document) };
 }
 
 export async function updateWorkspaceDocumentReview(
@@ -216,12 +243,17 @@ export async function updateWorkspaceDocumentReview(
     notes?: string | null;
   }
 ): Promise<{ document: DocumentRecordDto }> {
-  const res = await fetch(`/api/v1/documents/workspace/${encodeURIComponent(documentId)}`, {
-    method: 'PATCH',
-    headers: buildHeaders(ws, true),
-    body: JSON.stringify(patch),
-  });
-  return parseEnvelope(res);
+  const res = await fetch(
+    resolveApiUrl(`/api/v1/documents/workspace/${encodeURIComponent(documentId)}`),
+    {
+      method: 'PATCH',
+      credentials: 'include',
+      headers: buildHeaders(ws, true),
+      body: JSON.stringify(patch),
+    }
+  );
+  const data = await parseEnvelope<{ document: DocumentRecordDto }>(res);
+  return { document: normalizeDocumentUrls(data.document) };
 }
 
 export async function confirmWorkspaceDocument(
@@ -244,12 +276,17 @@ export async function confirmWorkspaceDocument(
     attachedInvoiceLabel?: string | null;
   }
 ): Promise<{ document: DocumentRecordDto }> {
-  const res = await fetch(`/api/v1/documents/workspace/${encodeURIComponent(documentId)}/confirm`, {
-    method: 'POST',
-    headers: buildHeaders(ws, true),
-    body: JSON.stringify(payload),
-  });
-  return parseEnvelope(res);
+  const res = await fetch(
+    resolveApiUrl(`/api/v1/documents/workspace/${encodeURIComponent(documentId)}/confirm`),
+    {
+      method: 'POST',
+      credentials: 'include',
+      headers: buildHeaders(ws, true),
+      body: JSON.stringify(payload),
+    }
+  );
+  const data = await parseEnvelope<{ document: DocumentRecordDto }>(res);
+  return { document: normalizeDocumentUrls(data.document) };
 }
 
 export async function attachWorkspaceDocument(
@@ -262,12 +299,17 @@ export async function attachWorkspaceDocument(
     invoiceLabel?: string | null;
   }
 ): Promise<{ document: DocumentRecordDto }> {
-  const res = await fetch(`/api/v1/documents/workspace/${encodeURIComponent(documentId)}/attach`, {
-    method: 'POST',
-    headers: buildHeaders(ws, true),
-    body: JSON.stringify(payload),
-  });
-  return parseEnvelope(res);
+  const res = await fetch(
+    resolveApiUrl(`/api/v1/documents/workspace/${encodeURIComponent(documentId)}/attach`),
+    {
+      method: 'POST',
+      credentials: 'include',
+      headers: buildHeaders(ws, true),
+      body: JSON.stringify(payload),
+    }
+  );
+  const data = await parseEnvelope<{ document: DocumentRecordDto }>(res);
+  return { document: normalizeDocumentUrls(data.document) };
 }
 
 export async function requestSignedDocumentLink(
@@ -276,14 +318,16 @@ export async function requestSignedDocumentLink(
   disposition: 'inline' | 'attachment'
 ): Promise<SignedDocumentLinkDto> {
   const res = await fetch(
-    `/api/v1/documents/workspace/${encodeURIComponent(documentId)}/signed-url`,
+    resolveApiUrl(`/api/v1/documents/workspace/${encodeURIComponent(documentId)}/signed-url`),
     {
       method: 'POST',
+      credentials: 'include',
       headers: buildHeaders(ws, true),
       body: JSON.stringify({ disposition }),
     }
   );
-  return parseEnvelope(res);
+  const data = await parseEnvelope<SignedDocumentLinkDto>(res);
+  return { ...data, url: resolveApiUrl(data.url) };
 }
 
 export async function archiveWorkspaceDocument(
@@ -291,10 +335,15 @@ export async function archiveWorkspaceDocument(
   documentId: string,
   archived: boolean
 ): Promise<{ document: DocumentRecordDto }> {
-  const res = await fetch(`/api/v1/documents/workspace/${encodeURIComponent(documentId)}/archive`, {
-    method: 'POST',
-    headers: buildHeaders(ws, true),
-    body: JSON.stringify({ archived }),
-  });
-  return parseEnvelope(res);
+  const res = await fetch(
+    resolveApiUrl(`/api/v1/documents/workspace/${encodeURIComponent(documentId)}/archive`),
+    {
+      method: 'POST',
+      credentials: 'include',
+      headers: buildHeaders(ws, true),
+      body: JSON.stringify({ archived }),
+    }
+  );
+  const data = await parseEnvelope<{ document: DocumentRecordDto }>(res);
+  return { document: normalizeDocumentUrls(data.document) };
 }

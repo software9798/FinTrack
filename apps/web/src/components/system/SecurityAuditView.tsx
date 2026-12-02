@@ -101,6 +101,7 @@ export function SecurityAuditView() {
     activeWorkspaceType,
     activeBusiness,
     personalWorkspaceId,
+    personalDataSource,
     revokeOtherSessions: revokeStoreOthers,
   } = useFinanceStore();
 
@@ -195,17 +196,19 @@ export function SecurityAuditView() {
     setUpdatingPw(true);
     try {
       const res = await systemApiClient.changePassword(ctx, { currentPassword, newPassword });
-      await financeApiClient
-        .changePassword({ currentPassword, newPassword })
-        .catch((err) => {
-          if (
-            err instanceof ApiClientError &&
-            err.code !== 'DATABASE_NOT_CONFIGURED' &&
-            err.status !== 401
-          ) {
-            throw err;
-          }
-        });
+      if (personalDataSource === 'mysql') {
+        await financeApiClient
+          .changePassword({ currentPassword, newPassword })
+          .catch((err) => {
+            if (
+              err instanceof ApiClientError &&
+              err.code !== 'DATABASE_NOT_CONFIGURED' &&
+              err.status !== 401
+            ) {
+              throw err;
+            }
+          });
+      }
 
       setCurrentPassword('');
       setNewPassword('');

@@ -66,6 +66,7 @@ export function PersonalSettingsView() {
     user,
     emailVerified,
     personalWorkspaceId,
+    personalDataSource,
     accounts,
     transactions,
     budgets,
@@ -150,15 +151,17 @@ export function PersonalSettingsView() {
         notificationPreferences: notifPrefs,
       });
 
-      // Also attempt authenticated MySQL profile sync when logged in
-      await financeApiClient
-        .updateProfile({
-          fullName: fullName.trim(),
-          phone: phone.trim() || undefined,
-          timezone,
-          preferredCurrency: defaultCurrency,
-        })
-        .catch(() => undefined);
+      // Also synchronize with authenticated MySQL Prisma endpoint when database session is active
+      if (personalDataSource === 'mysql') {
+        await financeApiClient
+          .updateProfile({
+            fullName: fullName.trim(),
+            phone: phone.trim() || undefined,
+            timezone,
+            preferredCurrency: defaultCurrency,
+          })
+          .catch(() => undefined);
+      }
 
       toast.success('Personal settings saved and synchronized.');
     } catch (err) {
@@ -207,18 +210,20 @@ export function PersonalSettingsView() {
         newPassword,
       });
 
-      // Also sync to Prisma Argon2id endpoint if authenticated
-      await financeApiClient
-        .changePassword({ currentPassword, newPassword })
-        .catch((err) => {
-          if (
-            err instanceof ApiClientError &&
-            err.code !== 'DATABASE_NOT_CONFIGURED' &&
-            err.status !== 401
-          ) {
-            throw err;
-          }
-        });
+      // Also sync to Prisma Argon2id endpoint when authenticated MySQL session is active
+      if (personalDataSource === 'mysql') {
+        await financeApiClient
+          .changePassword({ currentPassword, newPassword })
+          .catch((err) => {
+            if (
+              err instanceof ApiClientError &&
+              err.code !== 'DATABASE_NOT_CONFIGURED' &&
+              err.status !== 401
+            ) {
+              throw err;
+            }
+          });
+      }
 
       setCurrentPassword('');
       setNewPassword('');
@@ -320,19 +325,19 @@ export function PersonalSettingsView() {
               </div>
 
               <div className="space-y-1.5">
-                <label
-                  htmlFor="ps-email"
-                  className="text-xs font-medium text-slate-600 dark:text-slate-300"
-                >
-                  Email Address
-                </label>
-                <div className="relative">
-                  <Input id="ps-email" value={user.email} disabled className="pr-24 opacity-80" />
-                  <span className="absolute right-2.5 top-1/2 flex -translate-y-1/2 items-center gap-1 rounded-md bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-500">
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="ps-email"
+                    className="text-xs font-medium text-slate-600 dark:text-slate-300"
+                  >
+                    Email Address
+                  </label>
+                  <span className="inline-flex items-center gap-1 rounded-md bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-500">
                     <CheckCircle2 className="h-3 w-3" />
                     {emailVerified ? 'Verified' : 'Pending'}
                   </span>
                 </div>
+                <Input id="ps-email" value={user.email} disabled className="opacity-85" />
               </div>
 
               <div className="space-y-1.5">

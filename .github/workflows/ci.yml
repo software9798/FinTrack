@@ -1,0 +1,58 @@
+name: FinTrack CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  web-and-api:
+    name: Web & Express API (Lint, Build, Prisma, Tests)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Validate Prisma MySQL schema
+        env:
+          DATABASE_URL: mysql://ci_user:ci_pass@localhost:3306/fintrack_db
+        run: npm run db:validate
+
+      - name: TypeScript typecheck
+        run: npm run lint
+
+      - name: Production frontend build
+        run: npm run build
+
+      - name: Run unit, security, and integration tests
+        run: npm test
+
+  python-ai-analytics:
+    name: Python FastAPI AI Analytics Service
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/ai-analytics
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Python dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run FastAPI analytics unit tests
+        run: python3 -m unittest test_analytics_engine.py

@@ -8,6 +8,8 @@
  * - Propagates explicit server errors transparently (never fabricates fake AI replies).
  */
 
+import { resolveApiUrl } from './apiBaseUrl';
+
 export type AiWorkspaceScope = 'personal' | 'business';
 
 export interface AiChatTurn {
@@ -279,7 +281,7 @@ interface ApiEnvelope<T> {
 }
 
 async function postAiJson<T>(path: string, body: unknown): Promise<T> {
-  const response = await fetch(`/api/v1/ai${path}`, {
+  const response = await fetch(resolveApiUrl(`/api/v1/ai${path}`), {
     method: 'POST',
     credentials: 'include',
     headers: {

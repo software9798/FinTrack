@@ -211,7 +211,7 @@ export function NotificationsView() {
       budgets: budgets.map((b) => ({
         id: b.id,
         category: b.category,
-        limitAmount: b.limit,
+        limitAmount: b.monthlyLimit,
         spentAmount: b.spent,
       })),
       goals: goals.map((g) => ({

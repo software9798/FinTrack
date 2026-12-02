@@ -624,7 +624,7 @@ export async function authListAuditLogs(req: Request, res: Response): Promise<vo
 export async function authGetNotificationPreferences(req: Request, res: Response): Promise<void> {
   const prisma = getPrismaClient();
   const ws = req.workspaceContext!;
-  const userId = req.auth!.userId;
+  const userId = req.authUser!.id;
 
   const row = await prisma.setting.findUnique({
     where: {
@@ -650,7 +650,7 @@ export async function authUpdateNotificationPreferences(
 ): Promise<void> {
   const prisma = getPrismaClient();
   const ws = req.workspaceContext!;
-  const userId = req.auth!.userId;
+  const userId = req.authUser!.id;
   const patch = req.body as Partial<NotificationPreferences>;
 
   const existing = await prisma.setting.findUnique({
@@ -736,7 +736,7 @@ export async function authUpdateBusinessInvoiceSettings(
 ): Promise<void> {
   const prisma = getPrismaClient();
   const ws = req.workspaceContext!;
-  const userId = req.auth!.userId;
+  const userId = req.authUser!.id;
   const body = req.body as Record<string, unknown>;
 
   if (typeof body.gstin === 'string' && body.gstin.trim()) {
@@ -854,7 +854,7 @@ export async function authListSupportTickets(req: Request, res: Response): Promi
 export async function authCreateSupportTicket(req: Request, res: Response): Promise<void> {
   const prisma = getPrismaClient();
   const ws = req.workspaceContext!;
-  const userId = req.auth!.userId;
+  const userId = req.authUser!.id;
   const body = req.body as {
     subject: string;
     category: string;
