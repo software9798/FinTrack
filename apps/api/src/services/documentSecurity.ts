@@ -266,6 +266,10 @@ function getSigningSecret(): string {
   if (configured && configured.length >= 16) {
     return configured;
   }
+  const sessionSecret = process.env.SESSION_SIGNING_SECRET?.trim();
+  if (sessionSecret && sessionSecret.length >= 16) {
+    return sessionSecret;
+  }
   return EPHEMERAL_FALLBACK_SECRET;
 }
 

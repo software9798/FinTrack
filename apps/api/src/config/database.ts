@@ -54,17 +54,22 @@ export interface DatabaseHealthStatus {
   connected: boolean;
   databaseName: string;
   provider: 'mysql';
+  tlsEnabled: boolean;
+  caConfigured: boolean;
   message: string;
 }
 
 export async function checkDatabaseHealth(): Promise<DatabaseHealthStatus> {
-  const { databaseUrl, databaseInvalidReason } = loadServerEnv();
+  const { databaseUrl, databaseInvalidReason, databaseTlsEnabled, databaseCaConfigured } =
+    loadServerEnv();
   if (!databaseUrl) {
     return {
       configured: false,
       connected: false,
       databaseName: 'fintrack_db',
       provider: 'mysql',
+      tlsEnabled: false,
+      caConfigured: false,
       message:
         databaseInvalidReason ||
         'DATABASE_URL is not configured yet. Set a valid mysql:// DATABASE_URL in server environment variables and run Prisma migrations.',
@@ -79,6 +84,8 @@ export async function checkDatabaseHealth(): Promise<DatabaseHealthStatus> {
       connected: true,
       databaseName: 'fintrack_db',
       provider: 'mysql',
+      tlsEnabled: databaseTlsEnabled,
+      caConfigured: databaseCaConfigured,
       message: 'Connected to MySQL fintrack_db via Prisma ORM.',
     };
   } catch {
@@ -87,6 +94,8 @@ export async function checkDatabaseHealth(): Promise<DatabaseHealthStatus> {
       connected: false,
       databaseName: 'fintrack_db',
       provider: 'mysql',
+      tlsEnabled: databaseTlsEnabled,
+      caConfigured: databaseCaConfigured,
       message: 'DATABASE_URL is set, but MySQL server is unreachable or migrations are pending.',
     };
   }

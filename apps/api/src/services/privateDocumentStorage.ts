@@ -2,6 +2,12 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
+  DeleteObjectCommand,
+  GetObjectCommand,
+  PutObjectCommand,
+  S3Client,
+} from '@aws-sdk/client-s3';
+import {
   createPrivateStorageKey,
   DocumentSecurityError,
   resolveConfinedStoragePath,
@@ -55,19 +61,232 @@ export interface StoredDocumentRecord {
   updatedAt: string;
 }
 
+export type DocumentStorageDriver = 'local' | 'r2';
+
+export interface R2StorageConfig {
+  bucket: string;
+  region: string;
+  endpoint: string;
+  accessKeyId: string;
+  secretAccessKey: string;
+  keyPrefix: string;
+}
+
+export interface DocumentStorageHealthStatus {
+  driver: DocumentStorageDriver;
+  configured: boolean;
+  region: string | null;
+  bucketConfigured: boolean;
+  endpointConfigured: boolean;
+  message: string;
+}
+
+export interface MinimalS3Client {
+  send(command: unknown): Promise<unknown>;
+}
+
 const DEFAULT_PRIVATE_STORAGE_DIR = path.resolve(
   process.cwd(),
   process.env.DOCUMENT_STORAGE_DIR?.trim() || path.join('private_storage', 'documents')
 );
 
 let storageRootOverride: string | null = null;
+let s3ClientOverride: MinimalS3Client | null = null;
+let cachedS3Client: S3Client | null = null;
+let cachedS3Fingerprint: string | null = null;
 
 export function setPrivateStorageRootForTesting(dirPath: string | null): void {
   storageRootOverride = dirPath ? path.resolve(dirPath) : null;
 }
 
+export function setS3ClientForTesting(client: MinimalS3Client | null): void {
+  s3ClientOverride = client;
+}
+
 export function getPrivateStorageRoot(): string {
   return storageRootOverride ?? DEFAULT_PRIVATE_STORAGE_DIR;
+}
+
+export function getConfiguredStorageDriver(): DocumentStorageDriver {
+  const raw = (process.env.DOCUMENT_STORAGE_DRIVER || 'local').trim().toLowerCase();
+  if (raw === 's3' || raw === 'r2' || raw === 'cloudflare-r2') {
+    return 'r2';
+  }
+  return 'local';
+}
+
+function sanitizeKeyPrefix(rawPrefix: string | undefined): string {
+  const trimmed = (rawPrefix ?? 'documents').trim().replace(/^\/+|\/+$/g, '');
+  if (!trimmed) return '';
+  if (trimmed.includes('..') || trimmed.includes('\\')) {
+    throw new DocumentSecurityError('INVALID_STORAGE_PREFIX', 'Invalid S3/R2 storage prefix.', 500);
+  }
+  return trimmed;
+}
+
+export function resolveR2StorageConfig(): R2StorageConfig {
+  const bucket = (process.env.DOCUMENT_S3_BUCKET || '').trim();
+  const accessKeyId = (process.env.DOCUMENT_S3_ACCESS_KEY_ID || '').trim();
+  const secretAccessKey = (process.env.DOCUMENT_S3_SECRET_ACCESS_KEY || '').trim();
+  const region = (process.env.DOCUMENT_S3_REGION || 'auto').trim() || 'auto';
+  const accountId = (process.env.CLOUDFLARE_R2_ACCOUNT_ID || '').trim();
+
+  let endpoint = (process.env.DOCUMENT_S3_ENDPOINT || '').trim();
+  if (!endpoint && accountId) {
+    endpoint = `https://${accountId}.r2.cloudflarestorage.com`;
+  }
+
+  if (!bucket || !endpoint || !accessKeyId || !secretAccessKey) {
+    throw new DocumentSecurityError(
+      'STORAGE_NOT_CONFIGURED',
+      'Cloudflare R2 / S3 private storage is enabled, but DOCUMENT_S3_BUCKET, DOCUMENT_S3_ENDPOINT (or CLOUDFLARE_R2_ACCOUNT_ID), DOCUMENT_S3_ACCESS_KEY_ID, or DOCUMENT_S3_SECRET_ACCESS_KEY is missing.',
+      503
+    );
+  }
+
+  let parsedEndpoint: URL;
+  try {
+    parsedEndpoint = new URL(endpoint);
+  } catch {
+    throw new DocumentSecurityError(
+      'INVALID_STORAGE_ENDPOINT',
+      'DOCUMENT_S3_ENDPOINT must be a valid https:// URL (e.g. https://<account_id>.r2.cloudflarestorage.com).',
+      503
+    );
+  }
+
+  const isLocalDevEndpoint =
+    parsedEndpoint.hostname === 'localhost' || parsedEndpoint.hostname === '127.0.0.1';
+  if (parsedEndpoint.protocol !== 'https:' && !isLocalDevEndpoint) {
+    throw new DocumentSecurityError(
+      'INSECURE_STORAGE_ENDPOINT',
+      'DOCUMENT_S3_ENDPOINT must use HTTPS in production.',
+      503
+    );
+  }
+
+  return {
+    bucket,
+    region,
+    endpoint: parsedEndpoint.origin,
+    accessKeyId,
+    secretAccessKey,
+    keyPrefix: sanitizeKeyPrefix(process.env.DOCUMENT_S3_PREFIX),
+  };
+}
+
+export function buildR2ObjectKey(storageKey: string, keyPrefix: string): string {
+  // Re-validate strict path confinement so traversal keys are never written to S3/R2
+  resolveConfinedStoragePath('/fintrack-r2-virtual-root', storageKey);
+  const cleanKey = storageKey.replace(/^\/+/, '');
+  return keyPrefix ? `${keyPrefix}/${cleanKey}` : cleanKey;
+}
+
+export function getDocumentStorageStatus(): DocumentStorageHealthStatus {
+  const driver = getConfiguredStorageDriver();
+  if (driver === 'local') {
+    return {
+      driver: 'local',
+      configured: true,
+      region: null,
+      bucketConfigured: false,
+      endpointConfigured: false,
+      message: 'Private confined local filesystem storage active.',
+    };
+  }
+
+  try {
+    const cfg = resolveR2StorageConfig();
+    return {
+      driver: 'r2',
+      configured: true,
+      region: cfg.region,
+      bucketConfigured: Boolean(cfg.bucket),
+      endpointConfigured: Boolean(cfg.endpoint),
+      message: 'Cloudflare R2 / S3-compatible private object storage configured.',
+    };
+  } catch (err) {
+    return {
+      driver: 'r2',
+      configured: false,
+      region: (process.env.DOCUMENT_S3_REGION || 'auto').trim() || 'auto',
+      bucketConfigured: Boolean(process.env.DOCUMENT_S3_BUCKET?.trim()),
+      endpointConfigured: Boolean(
+        process.env.DOCUMENT_S3_ENDPOINT?.trim() || process.env.CLOUDFLARE_R2_ACCOUNT_ID?.trim()
+      ),
+      message:
+        err instanceof Error
+          ? err.message
+          : 'Cloudflare R2 / S3-compatible storage credentials are incomplete.',
+    };
+  }
+}
+
+function getS3Client(cfg: R2StorageConfig): MinimalS3Client {
+  if (s3ClientOverride) {
+    return s3ClientOverride;
+  }
+
+  const fingerprint = crypto
+    .createHash('sha256')
+    .update(`${cfg.endpoint}|${cfg.region}|${cfg.bucket}|${cfg.accessKeyId}`)
+    .digest('hex');
+
+  if (!cachedS3Client || cachedS3Fingerprint !== fingerprint) {
+    cachedS3Client = new S3Client({
+      region: cfg.region,
+      endpoint: cfg.endpoint,
+      forcePathStyle: true,
+      credentials: {
+        accessKeyId: cfg.accessKeyId,
+        secretAccessKey: cfg.secretAccessKey,
+      },
+    });
+    cachedS3Fingerprint = fingerprint;
+  }
+
+  return cachedS3Client;
+}
+
+function extensionToMime(extension: 'jpg' | 'png' | 'webp' | 'pdf'): AllowedDocumentMime {
+  switch (extension) {
+    case 'jpg':
+      return 'image/jpeg';
+    case 'png':
+      return 'image/png';
+    case 'webp':
+      return 'image/webp';
+    case 'pdf':
+      return 'application/pdf';
+  }
+}
+
+async function bodyToBuffer(body: unknown): Promise<Buffer> {
+  if (!body) {
+    throw new DocumentSecurityError(
+      'FILE_NOT_FOUND',
+      'Document body is empty in private object storage.',
+      404
+    );
+  }
+  if (Buffer.isBuffer(body)) return body;
+  if (body instanceof Uint8Array) return Buffer.from(body);
+  if (typeof (body as { transformToByteArray?: () => Promise<Uint8Array> }).transformToByteArray === 'function') {
+    const bytes = await (body as { transformToByteArray: () => Promise<Uint8Array> }).transformToByteArray();
+    return Buffer.from(bytes);
+  }
+  if (Symbol.asyncIterator in (body as object)) {
+    const chunks: Buffer[] = [];
+    for await (const chunk of body as AsyncIterable<Uint8Array | Buffer | string>) {
+      chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : Buffer.from(chunk));
+    }
+    return Buffer.concat(chunks);
+  }
+  throw new DocumentSecurityError(
+    'STORAGE_READ_ERROR',
+    'Unsupported response stream received from private object storage.',
+    502
+  );
 }
 
 function getMetadataIndexPath(): string {
@@ -78,9 +297,35 @@ export async function writePrivateFile(params: {
   workspaceKey: string;
   extension: 'jpg' | 'png' | 'webp' | 'pdf';
   buffer: Buffer;
+  mimeType?: AllowedDocumentMime;
 }): Promise<{ storageKey: string; absolutePath: string }> {
-  const rootDir = getPrivateStorageRoot();
   const storageKey = createPrivateStorageKey(params.workspaceKey, params.extension);
+
+  if (getConfiguredStorageDriver() === 'r2') {
+    const cfg = resolveR2StorageConfig();
+    const objectKey = buildR2ObjectKey(storageKey, cfg.keyPrefix);
+    const client = getS3Client(cfg);
+
+    await client.send(
+      new PutObjectCommand({
+        Bucket: cfg.bucket,
+        Key: objectKey,
+        Body: params.buffer,
+        ContentType: params.mimeType ?? extensionToMime(params.extension),
+        CacheControl: 'private, no-store, max-age=0',
+        Metadata: {
+          workspacekey: params.workspaceKey,
+        },
+      })
+    );
+
+    return {
+      storageKey,
+      absolutePath: `r2://${cfg.bucket}/${objectKey}`,
+    };
+  }
+
+  const rootDir = getPrivateStorageRoot();
   const absolutePath = resolveConfinedStoragePath(rootDir, storageKey);
 
   await fs.mkdir(path.dirname(absolutePath), { recursive: true, mode: 0o700 });
@@ -90,6 +335,41 @@ export async function writePrivateFile(params: {
 }
 
 export async function readPrivateFile(storageKey: string): Promise<Buffer> {
+  if (getConfiguredStorageDriver() === 'r2') {
+    const cfg = resolveR2StorageConfig();
+    const objectKey = buildR2ObjectKey(storageKey, cfg.keyPrefix);
+    const client = getS3Client(cfg);
+
+    try {
+      const response = (await client.send(
+        new GetObjectCommand({
+          Bucket: cfg.bucket,
+          Key: objectKey,
+        })
+      )) as { Body?: unknown };
+      return await bodyToBuffer(response.Body);
+    } catch (err) {
+      const s3Err = err as { name?: string; Code?: string; $metadata?: { httpStatusCode?: number } };
+      if (
+        s3Err?.name === 'NoSuchKey' ||
+        s3Err?.Code === 'NoSuchKey' ||
+        s3Err?.$metadata?.httpStatusCode === 404
+      ) {
+        throw new DocumentSecurityError(
+          'FILE_NOT_FOUND',
+          'Document file could not be found in private object storage.',
+          404
+        );
+      }
+      if (err instanceof DocumentSecurityError) throw err;
+      throw new DocumentSecurityError(
+        'STORAGE_READ_ERROR',
+        'Could not retrieve document from private object storage.',
+        502
+      );
+    }
+  }
+
   const rootDir = getPrivateStorageRoot();
   const absolutePath = resolveConfinedStoragePath(rootDir, storageKey);
 
@@ -109,6 +389,27 @@ export async function readPrivateFile(storageKey: string): Promise<Buffer> {
 }
 
 export async function deletePrivateFileIfExists(storageKey: string): Promise<void> {
+  if (getConfiguredStorageDriver() === 'r2') {
+    const cfg = resolveR2StorageConfig();
+    const objectKey = buildR2ObjectKey(storageKey, cfg.keyPrefix);
+    const client = getS3Client(cfg);
+
+    try {
+      await client.send(
+        new DeleteObjectCommand({
+          Bucket: cfg.bucket,
+          Key: objectKey,
+        })
+      );
+    } catch (err) {
+      const s3Err = err as { name?: string; $metadata?: { httpStatusCode?: number } };
+      if (s3Err?.name !== 'NoSuchKey' && s3Err?.$metadata?.httpStatusCode !== 404) {
+        throw err;
+      }
+    }
+    return;
+  }
+
   const rootDir = getPrivateStorageRoot();
   const absolutePath = resolveConfinedStoragePath(rootDir, storageKey);
   try {

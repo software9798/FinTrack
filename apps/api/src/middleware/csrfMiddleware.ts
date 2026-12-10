@@ -1,5 +1,5 @@
 import type { NextFunction, Request, Response } from 'express';
-import { serverEnv } from '../config/env';
+import { loadServerEnv, normalizeOrigin } from '../config/env';
 import { ForbiddenError } from '../utils/appError';
 import { parseCookies, SESSION_COOKIE_NAME } from '../utils/security';
 
@@ -11,12 +11,13 @@ function normalizeHost(raw?: string): string | null {
 }
 
 function isOriginAllowed(origin: string, expectedHost: string | null): boolean {
-  if (serverEnv.corsAllowedOrigins.includes(origin)) {
+  const normalized = normalizeOrigin(origin);
+  if (loadServerEnv().corsAllowedOrigins.includes(normalized)) {
     return true;
   }
   if (!expectedHost) return false;
   try {
-    const parsed = new URL(origin);
+    const parsed = new URL(normalized);
     return parsed.host.toLowerCase() === expectedHost;
   } catch {
     return false;

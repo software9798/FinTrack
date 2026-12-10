@@ -1,6 +1,8 @@
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { disconnectDatabase } from './config/database';
-import { serverEnv } from './config/env';
+import { loadServerEnv, normalizeOrigin } from './config/env';
 import { csrfProtectionMiddleware } from './middleware/csrfMiddleware';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler';
 import { securityHeadersMiddleware } from './middleware/securityHeadersMiddleware';
@@ -12,7 +14,8 @@ import { v1Router } from './routes/v1Router';
  */
 function corsMiddleware(req: Request, res: Response, next: NextFunction): void {
   const origin = req.headers.origin;
-  if (origin && serverEnv.corsAllowedOrigins.includes(origin)) {
+  const { corsAllowedOrigins } = loadServerEnv();
+  if (origin && corsAllowedOrigins.includes(normalizeOrigin(origin))) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Access-Control-Allow-Credentials', 'true');
     res.setHeader('Vary', 'Origin');
@@ -45,10 +48,15 @@ export function createApiApp() {
   return app;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+const isDirectEntry =
+  Boolean(process.argv[1]) &&
+  import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
+
+if (isDirectEntry) {
+  const env = loadServerEnv();
   const app = createApiApp();
-  const server = app.listen(serverEnv.apiPort, '0.0.0.0', () => {
-    console.log(`FinTrack REST API listening on http://localhost:${serverEnv.apiPort}/api/v1`);
+  const server = app.listen(env.apiPort, '0.0.0.0', () => {
+    console.log(`FinTrack REST API listening on http://0.0.0.0:${env.apiPort}/api/v1`);
   });
 
   const shutdown = async () => {

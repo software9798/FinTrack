@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { checkDatabaseHealth } from '../config/database';
+import { getDocumentStorageStatus } from '../services/privateDocumentStorage';
 import * as aiCtrl from '../controllers/aiIntelligenceController';
 import * as authWorkspaceCtrl from '../controllers/authWorkspaceController';
 import * as businessCtrl from '../controllers/businessController';
@@ -104,11 +105,13 @@ v1Router.get(
   '/health',
   asyncHandler(async (_req, res) => {
     const db = await checkDatabaseHealth();
+    const storage = getDocumentStorageStatus();
     sendSuccess(res, {
       service: 'fintrack-api',
       version: 'v1',
       status: 'ok',
       database: db,
+      storage,
       auth: {
         passwordHashing: 'argon2id',
         sessionTransport: 'httpOnly-cookie+bearer',

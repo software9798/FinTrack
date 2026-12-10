@@ -3,6 +3,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import test from 'node:test';
 import { createApiApp } from '../server';
+import { normalizeAnalyticsServiceUrl } from '../services/aiAnalyticsBridge';
 import {
   computeBusinessProfitAndLoss,
   computeInvoicePaymentTransition,
@@ -113,6 +114,58 @@ test('Security Audit: Express API enforces security headers, CORS allow-headers,
     const unauthText = await unauthRes.text();
     assert.equal(unauthText.includes('node_modules'), false);
     assert.equal(unauthText.includes('at Object.'), false);
+
+    // 4. Vercel -> Render cross-origin CORS preflight & health storage payload
+    const prevCors = process.env.CORS_ALLOWED_ORIGINS;
+    try {
+      process.env.CORS_ALLOWED_ORIGINS = 'https://fintrack-web.vercel.app/';
+
+      const preflight = await fetch(`${baseUrl}/api/v1/documents/workspace`, {
+        method: 'OPTIONS',
+        headers: {
+          Origin: 'https://fintrack-web.vercel.app',
+          'Access-Control-Request-Method': 'POST',
+          'Access-Control-Request-Headers': 'Content-Type,X-Workspace-Scope,X-Workspace-Key',
+        },
+      });
+      assert.equal(preflight.status, 204);
+      assert.equal(
+        preflight.headers.get('access-control-allow-origin'),
+        'https://fintrack-web.vercel.app'
+      );
+      assert.equal(preflight.headers.get('access-control-allow-credentials'), 'true');
+      const allowHeaders = preflight.headers.get('access-control-allow-headers') ?? '';
+      assert.ok(allowHeaders.includes('X-Workspace-Scope'));
+      assert.ok(allowHeaders.includes('X-Workspace-Key'));
+      assert.ok(allowHeaders.includes('X-Requested-With'));
+
+      // Untrusted origin receives no Access-Control-Allow-Origin header
+      const badOrigin = await fetch(`${baseUrl}/api/v1/health`, {
+        headers: { Origin: 'https://evil-attacker.example' },
+      });
+      assert.equal(badOrigin.headers.get('access-control-allow-origin'), null);
+
+      const healthJson = (await badOrigin.json()) as {
+        success: boolean;
+        data?: { database?: { tlsEnabled?: boolean }; storage?: { driver?: string; configured?: boolean } };
+      };
+      assert.equal(healthJson.success, true);
+      assert.equal(typeof healthJson.data?.database?.tlsEnabled, 'boolean');
+      assert.ok(healthJson.data?.storage?.driver === 'local' || healthJson.data?.storage?.driver === 'r2');
+    } finally {
+      if (prevCors === undefined) delete process.env.CORS_ALLOWED_ORIGINS;
+      else process.env.CORS_ALLOWED_ORIGINS = prevCors;
+    }
+
+    // 5. Render FastAPI URL normalization supports both https://*.onrender.com and internal host:port
+    assert.equal(
+      normalizeAnalyticsServiceUrl('https://fintrack-ai-analytics.onrender.com/'),
+      'https://fintrack-ai-analytics.onrender.com'
+    );
+    assert.equal(
+      normalizeAnalyticsServiceUrl('fintrack-ai-analytics:10000'),
+      'http://fintrack-ai-analytics:10000'
+    );
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }

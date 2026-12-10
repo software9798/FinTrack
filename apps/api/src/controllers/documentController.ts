@@ -385,6 +385,7 @@ export async function workspaceUploadDocument(req: Request, res: Response): Prom
   const stored = await writePrivateFile({
     workspaceKey: ctx.workspaceKey,
     extension: validated.extension,
+    mimeType: validated.detectedMime,
     buffer: file.buffer,
   });
 
@@ -1051,6 +1052,7 @@ export async function uploadAuthDocument(req: Request, res: Response): Promise<v
   const stored = await writePrivateFile({
     workspaceKey: dbWorkspaceKey,
     extension: validated.extension,
+    mimeType: validated.detectedMime,
     buffer: file.buffer,
   });
 

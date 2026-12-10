@@ -183,21 +183,33 @@ function formatMoneyPlain(amount: number, currency: string): string {
   return `${amount < 0 ? '-' : ''}${sym}${formatted}`;
 }
 
-function parseValidatedServiceUrl(): string | null {
-  const raw = process.env.AI_ANALYTICS_SERVICE_URL?.trim();
-  const key = process.env.AI_ANALYTICS_SERVICE_KEY?.trim();
-  if (!raw || !key || key === 'REPLACE_WITH_STRONG_SHARED_INTERNAL_SERVICE_KEY') {
-    return null;
-  }
+/**
+ * Normalizes AI_ANALYTICS_SERVICE_URL supporting both full `https://` / `http://` URLs
+ * and Render Blueprint `fromService` `host:port` values (automatically prefixed with `http://`).
+ */
+export function normalizeAnalyticsServiceUrl(rawUrl: string | undefined): string | null {
+  const raw = rawUrl?.trim();
+  if (!raw) return null;
+
+  const candidate = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(raw) ? raw : `http://${raw}`;
   try {
-    const parsed = new URL(raw);
+    const parsed = new URL(candidate);
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
       return null;
     }
+    if (!parsed.hostname) return null;
     return parsed.origin + parsed.pathname.replace(/\/+$/, '');
   } catch {
     return null;
   }
+}
+
+function parseValidatedServiceUrl(): string | null {
+  const key = process.env.AI_ANALYTICS_SERVICE_KEY?.trim();
+  if (!key || key === 'REPLACE_WITH_STRONG_SHARED_INTERNAL_SERVICE_KEY') {
+    return null;
+  }
+  return normalizeAnalyticsServiceUrl(process.env.AI_ANALYTICS_SERVICE_URL);
 }
 
 function toPythonPayload(input: AiAnalyticsInput): Record<string, unknown> {
@@ -244,8 +256,13 @@ async function callPythonFastApi<T>(
   const serviceKey = process.env.AI_ANALYTICS_SERVICE_KEY?.trim();
   if (!baseUrl || !serviceKey) return null;
 
+  const rawTimeout = Number(process.env.AI_ANALYTICS_TIMEOUT_MS || 8000);
+  const timeoutMs = Number.isFinite(rawTimeout)
+    ? Math.max(1000, Math.min(30000, rawTimeout))
+    : 8000;
+
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 4500);
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch(`${baseUrl}${endpoint}`, {
       method: 'POST',
