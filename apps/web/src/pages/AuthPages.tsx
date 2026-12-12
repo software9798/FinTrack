@@ -311,7 +311,7 @@ export function ForgotPasswordPage() {
     } catch (err) {
       if (err instanceof ApiClientError && err.code === 'DATABASE_NOT_CONFIGURED') {
         setSubmitted(true);
-        toast.success('Reset instructions prepared (configure DATABASE_URL for live MySQL tokens).');
+        toast.success('Reset instructions prepared (connect the backend database for live reset tokens).');
       } else if (err instanceof ApiClientError) {
         toast.error(err.message);
       } else {

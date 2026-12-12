@@ -183,21 +183,66 @@ function formatMoneyPlain(amount: number, currency: string): string {
   return `${amount < 0 ? '-' : ''}${sym}${formatted}`;
 }
 
+const ANALYTICS_CIRCUIT_COOLDOWN_MS = 60_000;
+let pythonServiceBackoffUntilMs = 0;
+
+/**
+ * Resets the in-memory Python analytics circuit breaker (used by automated tests).
+ */
+export function resetPythonAnalyticsCircuitForTesting(): void {
+  pythonServiceBackoffUntilMs = 0;
+}
+
+function isPlaceholderAnalyticsValue(raw: string): boolean {
+  const lower = raw.toLowerCase();
+  return (
+    raw.includes('YOUR_') ||
+    raw.includes('MY_') ||
+    raw.includes('REPLACE_') ||
+    raw.includes('<') ||
+    raw.includes('>') ||
+    lower === 'undefined' ||
+    lower === 'null' ||
+    lower.includes('example.com') ||
+    lower.includes('placeholder')
+  );
+}
+
 /**
  * Normalizes AI_ANALYTICS_SERVICE_URL supporting both full `https://` / `http://` URLs
  * and Render Blueprint `fromService` `host:port` values (automatically prefixed with `http://`).
+ * Rejects placeholders and invalid single-word strings so unreachable hosts never stall requests.
  */
 export function normalizeAnalyticsServiceUrl(rawUrl: string | undefined): string | null {
-  const raw = rawUrl?.trim();
+  let raw = rawUrl?.trim();
   if (!raw) return null;
 
-  const candidate = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(raw) ? raw : `http://${raw}`;
+  if (
+    (raw.startsWith('"') && raw.endsWith('"')) ||
+    (raw.startsWith("'") && raw.endsWith("'"))
+  ) {
+    raw = raw.slice(1, -1).trim();
+  }
+  if (!raw || isPlaceholderAnalyticsValue(raw)) return null;
+
+  const hasProtocol = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(raw);
+  const isHostPort = /^[a-zA-Z0-9.-]+:\d{2,5}(\/.*)?$/.test(raw);
+  if (!hasProtocol && !isHostPort) {
+    return null;
+  }
+
+  const candidate = hasProtocol ? raw : `http://${raw}`;
   try {
     const parsed = new URL(candidate);
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
       return null;
     }
-    if (!parsed.hostname) return null;
+    const host = parsed.hostname.toLowerCase();
+    if (!host) return null;
+    // Require a dot, localhost, IPv6, or explicit port (Render internal host:port)
+    if (!host.includes('.') && host !== 'localhost' && !parsed.port) {
+      return null;
+    }
     return parsed.origin + parsed.pathname.replace(/\/+$/, '');
   } catch {
     return null;
@@ -206,7 +251,7 @@ export function normalizeAnalyticsServiceUrl(rawUrl: string | undefined): string
 
 function parseValidatedServiceUrl(): string | null {
   const key = process.env.AI_ANALYTICS_SERVICE_KEY?.trim();
-  if (!key || key === 'REPLACE_WITH_STRONG_SHARED_INTERNAL_SERVICE_KEY') {
+  if (!key || isPlaceholderAnalyticsValue(key)) {
     return null;
   }
   return normalizeAnalyticsServiceUrl(process.env.AI_ANALYTICS_SERVICE_URL);
@@ -248,6 +293,10 @@ function toPythonPayload(input: AiAnalyticsInput): Record<string, unknown> {
   };
 }
 
+async function sleepMs(ms: number): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 async function callPythonFastApi<T>(
   endpoint: '/api/v1/analytics/forecast' | '/api/v1/analytics/anomalies' | '/api/v1/analytics/insights',
   input: AiAnalyticsInput
@@ -256,32 +305,62 @@ async function callPythonFastApi<T>(
   const serviceKey = process.env.AI_ANALYTICS_SERVICE_KEY?.trim();
   if (!baseUrl || !serviceKey) return null;
 
-  const rawTimeout = Number(process.env.AI_ANALYTICS_TIMEOUT_MS || 8000);
-  const timeoutMs = Number.isFinite(rawTimeout)
-    ? Math.max(1000, Math.min(30000, rawTimeout))
-    : 8000;
-
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetch(`${baseUrl}${endpoint}`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-FinTrack-Service-Key': serviceKey,
-        'X-Workspace-Id': input.workspaceId,
-        'X-Workspace-Scope': input.scope,
-      },
-      body: JSON.stringify(toPythonPayload(input)),
-      signal: controller.signal,
-    });
-    if (!res.ok) return null;
-    return (await res.json()) as T;
-  } catch {
+  if (Date.now() < pythonServiceBackoffUntilMs) {
     return null;
-  } finally {
-    clearTimeout(timeout);
   }
+
+  const isProd = process.env.NODE_ENV === 'production';
+  const defaultTimeoutMs = isProd ? 15000 : 2500;
+  const rawTimeout = Number(process.env.AI_ANALYTICS_TIMEOUT_MS || defaultTimeoutMs);
+  const timeoutMs = Number.isFinite(rawTimeout)
+    ? Math.max(1000, Math.min(45000, rawTimeout))
+    : defaultTimeoutMs;
+
+  const maxAttempts = isProd ? 2 : 1;
+  const serializedPayload = JSON.stringify(toPythonPayload(input));
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(`${baseUrl}${endpoint}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-FinTrack-Service-Key': serviceKey,
+          'X-Workspace-Id': input.workspaceId,
+          'X-Workspace-Scope': input.scope,
+        },
+        body: serializedPayload,
+        signal: controller.signal,
+      });
+
+      if (res.ok) {
+        pythonServiceBackoffUntilMs = 0;
+        return (await res.json()) as T;
+      }
+
+      // Retry once in production on transient cold-start / upstream gateway statuses (502, 503, 504)
+      const retryableStatus = res.status === 502 || res.status === 503 || res.status === 504;
+      if (!retryableStatus || attempt === maxAttempts) {
+        if (retryableStatus) {
+          pythonServiceBackoffUntilMs = Date.now() + ANALYTICS_CIRCUIT_COOLDOWN_MS;
+        }
+        return null;
+      }
+    } catch {
+      if (attempt === maxAttempts) {
+        pythonServiceBackoffUntilMs = Date.now() + ANALYTICS_CIRCUIT_COOLDOWN_MS;
+        return null;
+      }
+    } finally {
+      clearTimeout(timeout);
+    }
+
+    await sleepMs(750 * attempt);
+  }
+
+  return null;
 }
 
 /* ============================================================================

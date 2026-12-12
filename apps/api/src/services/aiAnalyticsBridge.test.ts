@@ -4,6 +4,7 @@ import {
   computeAnomalyDetectionLocal,
   computeSmartInsightsLocal,
   computeStatisticalForecastLocal,
+  normalizeAnalyticsServiceUrl,
   type AiAnalyticsInput,
 } from './aiAnalyticsBridge';
 import {
@@ -202,3 +203,26 @@ test('Controlled Personal & Business AI Tools compute exact verified totals and 
   assert.equal(recTool.verifiedData.overdueReceivables, 100000);
   assert.equal(recTool.verifiedData.totalVendorPayables, 45000);
 });
+
+test('normalizeAnalyticsServiceUrl rejects placeholders and garbage while normalizing valid URLs and Render host:port', () => {
+  assert.equal(normalizeAnalyticsServiceUrl(undefined), null);
+  assert.equal(normalizeAnalyticsServiceUrl(''), null);
+  assert.equal(normalizeAnalyticsServiceUrl('MY_AI_ANALYTICS_URL'), null);
+  assert.equal(normalizeAnalyticsServiceUrl('https://<your-service>.onrender.com'), null);
+  assert.equal(normalizeAnalyticsServiceUrl('https://example.com/analytics'), null);
+  assert.equal(normalizeAnalyticsServiceUrl('not-a-valid-host'), null);
+
+  assert.equal(
+    normalizeAnalyticsServiceUrl('https://fintrack-ai-analytics.onrender.com/'),
+    'https://fintrack-ai-analytics.onrender.com'
+  );
+  assert.equal(
+    normalizeAnalyticsServiceUrl('fintrack-ai-analytics:10000'),
+    'http://fintrack-ai-analytics:10000'
+  );
+  assert.equal(
+    normalizeAnalyticsServiceUrl('http://127.0.0.1:8000/'),
+    'http://127.0.0.1:8000'
+  );
+});
+

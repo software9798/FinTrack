@@ -35,6 +35,15 @@ def _sample_payload(scope: str = "personal", workspace_id: str = "ws-personal-1"
     }
 
 
+def test_health_endpoint():
+    res = client.get("/health")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["service"] == "fintrack-ai-analytics"
+    assert body["status"] == "ok"
+    assert "scikit-learn" in body["stack"]
+
+
 def test_rejects_unauthorized_internal_key():
     res = client.post(
         "/api/v1/analytics/forecast",

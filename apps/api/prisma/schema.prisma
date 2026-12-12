@@ -1,4 +1,4 @@
-// FinTrack — Normalized MySQL Relational Schema (fintrack_db)
+// FinTrack — Normalized MySQL Relational Schema (Oracle Cloud MySQL HeatWave 8.4/8.0 & MySQL 8.x)
 // ORM: Prisma (MySQL) | Monetary Precision: DECIMAL(19, 4) | Primary Keys: BIGINT UNSIGNED
 
 generator client {

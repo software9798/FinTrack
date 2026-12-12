@@ -1,5 +1,6 @@
 import {
   GoogleGenAI,
+  ThinkingLevel,
   type Content,
   type FunctionDeclaration,
   type GenerateContentResponse,
@@ -13,6 +14,7 @@ export type GeminiErrorCode =
   | 'GEMINI_API_KEY_MISSING'
   | 'GEMINI_PERMISSION_DENIED'
   | 'GEMINI_QUOTA_EXCEEDED'
+  | 'GEMINI_TIMEOUT'
   | 'GEMINI_UPSTREAM_ERROR';
 
 export class GeminiServiceError extends Error {
@@ -37,6 +39,9 @@ export interface GeminiClientLike {
         tools?: Tool[];
         responseMimeType?: string;
         responseSchema?: Schema;
+        thinkingConfig?: {
+          thinkingLevel?: ThinkingLevel;
+        };
       };
     }): Promise<GenerateContentResponse>;
   };
@@ -50,6 +55,34 @@ export function setGeminiClientForTesting(client: GeminiClientLike | null): void
   testClientOverride = client;
 }
 
+function resolveGeminiTimeoutMs(): number {
+  const raw = Number(process.env.GEMINI_TIMEOUT_MS || 20000);
+  if (!Number.isFinite(raw)) return 20000;
+  return Math.max(3000, Math.min(45000, Math.round(raw)));
+}
+
+async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          reject(
+            new GeminiServiceError(
+              'GEMINI_TIMEOUT',
+              'Gemini AI took too long to respond. Your core FinTrack ledger and analytics remain available — please try again shortly.',
+              504
+            )
+          );
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export function getServerGeminiClient(): GeminiClientLike {
   if (testClientOverride) {
     return testClientOverride;
@@ -59,7 +92,7 @@ export function getServerGeminiClient(): GeminiClientLike {
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
     throw new GeminiServiceError(
       'GEMINI_API_KEY_MISSING',
-      'Gemini AI is not configured on the server. Set GEMINI_API_KEY in Settings > Secrets to enable AI assistant responses.',
+      'Gemini AI is not configured on the server. Set GEMINI_API_KEY in server environment variables to enable AI assistant and receipt scanning.',
       503
     );
   }
@@ -92,7 +125,7 @@ function classifyGeminiError(err: unknown): GeminiServiceError {
   ) {
     return new GeminiServiceError(
       'GEMINI_PERMISSION_DENIED',
-      'The configured server GEMINI_API_KEY was rejected by the Gemini API. Please check your key in Settings > Secrets.',
+      'The configured server GEMINI_API_KEY was rejected by the Gemini API. Please verify the key in your backend environment configuration.',
       502
     );
   }
@@ -100,14 +133,22 @@ function classifyGeminiError(err: unknown): GeminiServiceError {
   if (lower.includes('resource_exhausted') || lower.includes('429') || lower.includes('quota')) {
     return new GeminiServiceError(
       'GEMINI_QUOTA_EXCEEDED',
-      'Gemini API rate limit or quota reached. Please wait a moment and try again, or check your API key quota in Settings > Secrets.',
+      'Gemini API free-tier rate limit or daily quota reached. Your core FinTrack features remain available — please wait a moment and try again.',
       429
+    );
+  }
+
+  if (lower.includes('timeout') || lower.includes('aborted')) {
+    return new GeminiServiceError(
+      'GEMINI_TIMEOUT',
+      'Gemini AI request timed out. Please try again in a moment.',
+      504
     );
   }
 
   return new GeminiServiceError(
     'GEMINI_UPSTREAM_ERROR',
-    'Unable to reach Gemini AI right now. Please try again in a moment.',
+    'Unable to reach Gemini AI right now. Core ledger, reporting, and analytics features continue working normally.',
     502
   );
 }
@@ -123,26 +164,32 @@ export async function generateGeminiWithRetry(params: {
   maxRetries?: number;
 }): Promise<GenerateContentResponse> {
   const client = getServerGeminiClient();
-  const maxRetries = params.maxRetries ?? 2;
+  const maxRetries = params.maxRetries ?? 1;
+  const timeoutMs = resolveGeminiTimeoutMs();
   let lastError: unknown;
 
   for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
     try {
-      return await client.models.generateContent({
-        model: FINTRACK_GEMINI_MODEL,
-        contents: params.contents,
-        config: {
-          systemInstruction: params.systemInstruction,
-          ...(params.functionDeclarations && params.functionDeclarations.length > 0
-            ? { tools: [{ functionDeclarations: params.functionDeclarations }] }
-            : {}),
-        },
-      });
+      return await withTimeout(
+        client.models.generateContent({
+          model: FINTRACK_GEMINI_MODEL,
+          contents: params.contents,
+          config: {
+            systemInstruction: params.systemInstruction,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            ...(params.functionDeclarations && params.functionDeclarations.length > 0
+              ? { tools: [{ functionDeclarations: params.functionDeclarations }] }
+              : {}),
+          },
+        }),
+        timeoutMs
+      );
     } catch (err) {
       lastError = err;
       const classified = classifyGeminiError(err);
       const retryable =
-        classified.code === 'GEMINI_QUOTA_EXCEEDED' || classified.code === 'GEMINI_UPSTREAM_ERROR';
+        classified.code === 'GEMINI_QUOTA_EXCEEDED' ||
+        classified.code === 'GEMINI_UPSTREAM_ERROR';
       if (!retryable || attempt === maxRetries) {
         throw classified;
       }
@@ -160,25 +207,31 @@ export async function generateGeminiStructuredJsonWithRetry(params: {
   maxRetries?: number;
 }): Promise<GenerateContentResponse> {
   const client = getServerGeminiClient();
-  const maxRetries = params.maxRetries ?? 2;
+  const maxRetries = params.maxRetries ?? 1;
+  const timeoutMs = resolveGeminiTimeoutMs();
   let lastError: unknown;
 
   for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
     try {
-      return await client.models.generateContent({
-        model: FINTRACK_GEMINI_MODEL,
-        contents: params.contents,
-        config: {
-          systemInstruction: params.systemInstruction,
-          responseMimeType: 'application/json',
-          responseSchema: params.responseSchema,
-        },
-      });
+      return await withTimeout(
+        client.models.generateContent({
+          model: FINTRACK_GEMINI_MODEL,
+          contents: params.contents,
+          config: {
+            systemInstruction: params.systemInstruction,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseMimeType: 'application/json',
+            responseSchema: params.responseSchema,
+          },
+        }),
+        timeoutMs
+      );
     } catch (err) {
       lastError = err;
       const classified = classifyGeminiError(err);
       const retryable =
-        classified.code === 'GEMINI_QUOTA_EXCEEDED' || classified.code === 'GEMINI_UPSTREAM_ERROR';
+        classified.code === 'GEMINI_QUOTA_EXCEEDED' ||
+        classified.code === 'GEMINI_UPSTREAM_ERROR';
       if (!retryable || attempt === maxRetries) {
         throw classified;
       }
@@ -188,4 +241,3 @@ export async function generateGeminiStructuredJsonWithRetry(params: {
 
   throw classifyGeminiError(lastError);
 }
-

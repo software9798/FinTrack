@@ -1,19 +1,22 @@
-# FinTrack — Personal & Multi-Business Finance Platform
+# FinTrack v2.4.0 — Personal & Multi-Business Finance Platform
 
 FinTrack is a full-stack financial management platform that keeps **Personal Finance** and **multiple isolated Business Workspaces** strictly separated across UI state, REST APIs, database queries, private document storage, notifications, audit logs, and AI financial intelligence.
 
+For the complete 22-step zero-cost cloud deployment walkthrough (including exact OCI Console networking, TLS certificate validation, backups, and troubleshooting), see **[`docs/FINAL_DEPLOYMENT_GUIDE.md`](./docs/FINAL_DEPLOYMENT_GUIDE.md)**.
+
 ---
 
-## Architecture & Tech Stack
+## Architecture & Zero-Cost Free-Tier Stack
 
-| Layer | Technology | Hosting Target | Location |
+| Layer | Technology | Target Platform | Location |
 |---|---|---|---|
-| **Web Frontend** | React 19, TypeScript, Vite, Tailwind CSS v4, Recharts, Lucide | **Vercel** (`vercel.json`) | `src/`, `apps/web/src/` |
-| **Backend REST API** | Node.js 22, Express.js, TypeScript, Zod, Argon2id, Multer, AWS S3 SDK, ExcelJS, jsPDF | **Render** (`render.yaml`) or **Railway** (`railway.json`) | `server.ts`, `apps/api/src/` |
-| **AI Analytics Microservice** | Python 3.11, FastAPI, Pydantic, Pandas, NumPy, Scikit-learn | **Render Docker** (`render.yaml`) or **Railway Docker** | `services/ai-analytics/` |
-| **Relational Database** | MySQL 8+ (`DECIMAL(19,4)` monetary precision), Prisma ORM | **Aiven for MySQL 8** (TLS enabled) | `apps/api/prisma/schema.prisma` |
-| **Private Document Storage** | Cloudflare R2 (S3-compatible private bucket) + HMAC-SHA256 temporary signed links | **Cloudflare R2** (or local confined dir in dev) | `apps/api/src/services/privateDocumentStorage.ts` |
-| **AI Intelligence & OCR** | Google Gemini API (`@google/genai`, server-side only) | **Google Gemini API** | `apps/api/src/services/geminiClient.ts`, `receiptScannerService.ts` |
+| **Web Frontend** | React 19, TypeScript, Vite, Tailwind CSS v4, Recharts, Lucide | **Vercel Hobby** (`vercel.json`, personal/non-commercial) | `src/`, `apps/web/src/` |
+| **Backend REST API** | Node.js 22, Express.js, TypeScript (`tsx`), Zod, Argon2id, Multer, AWS S3 SDK, ExcelJS, jsPDF | **Render Free Web Service** (`render.yaml`) | `server.ts`, `apps/api/src/` |
+| **AI Analytics Microservice** | Python 3.11, FastAPI, Pydantic, Pandas, NumPy, Scikit-learn | **Render Free Docker Web Service** (`render.yaml`) | `services/ai-analytics/` |
+| **Primary Database** | MySQL 8.4 LTS / 8.0 (`DECIMAL(19,4)` monetary precision), Prisma ORM | **Oracle Cloud Always Free MySQL HeatWave** via **OCI Network Load Balancer** (optional: Aiven MySQL) | `apps/api/prisma/schema.prisma` |
+| **Private Document Storage** | Cloudflare R2 (S3-compatible private bucket) + HMAC-SHA256 temporary signed links | **Cloudflare R2 Free Tier** (10 GB/mo, $0 egress; card required for KYC) | `apps/api/src/services/privateDocumentStorage.ts` |
+| **AI Intelligence & OCR** | Google Gemini API (`@google/genai`, `gemini-4-hydrogen`, server-side only) | **Google Gemini API Free Tier** | `apps/api/src/services/geminiClient.ts`, `receiptScannerService.ts` |
+| **CI/CD** | Automated lint, build, unit/integration tests, isolated MySQL 8.4 migrations, Python pytest, Docker build | **GitHub Actions** (`.github/workflows/ci.yml`) | `.github/workflows/ci.yml` |
 
 ---
 
@@ -23,8 +26,8 @@ FinTrack is a full-stack financial management platform that keeps **Personal Fin
 - **Personal Finance**: Personal Dashboard, Accounts, Income/Expense/Transfer ledger (transfers strictly excluded from income/expenses), Monthly Budgets & threshold alerts, Savings Goals, Assets & Liabilities (Net Worth), and Upcoming Bills with duplicate-payment protection.
 - **Business Finance**: Multi-company switcher & creation, Business Accounts, Business Ledger & Internal Transfers, Customers, Vendors, Products/Services, Invoices with line-item tax/discount reconciliation, Partial & Full Payments with overpayment guards, and Business Profit & Loss.
 - **Financial Reports & Exports**: 8 Personal + 10 Business reports strictly partitioned by workspace, with branded PDF (`jsPDF`), Excel (`.xlsx` via `ExcelJS`), and CSV exports (with spreadsheet formula-injection sanitization).
-- **AI Financial Assistants & Analytics**: Separate Personal and Business Gemini assistants with controlled tool execution, cash flow forecasting (Python FastAPI service + Node statistical fallback), and transaction anomaly detection & review.
-- **AI Receipt Scanner & Document Vault**: Multipart upload with magic-byte validation, private Cloudflare R2 / confined storage, HMAC-SHA256 temporary signed preview/download links, Gemini OCR extraction (`UPLOADED -> PROCESSING -> REVIEW_REQUIRED -> CONFIRMED | FAILED`), manual review edits, attachment to transactions/invoices, and archive controls.
+- **AI Financial Assistants & Analytics**: Separate Personal and Business Gemini assistants with controlled tool execution, cash flow forecasting (Python FastAPI service with bounded cold-start retry + deterministic statistical parity engine), and transaction anomaly detection & review.
+- **AI Receipt Scanner & Document Vault**: Multipart upload with magic-byte validation & rate limiting, private Cloudflare R2 / confined storage, HMAC-SHA256 temporary signed preview/download links, Gemini OCR extraction (`UPLOADED -> PROCESSING -> REVIEW_REQUIRED -> CONFIRMED | FAILED`), manual review edits, attachment to transactions/invoices, and archive controls.
 - **System Modules**: Workspace-isolated Notifications & preferences, Personal Settings, Business & Invoice Settings, Team & Role management, Security Audit Logs with automated sensitive-field redaction, and Help & Support tickets.
 
 ---
@@ -33,77 +36,55 @@ FinTrack is a full-stack financial management platform that keeps **Personal Fin
 
 Copy `.env.example` to `.env` for local development. **Never commit `.env` or real secrets to Git.**
 
-| Variable | Platform(s) | Required | Purpose |
+| Variable | Platform(s) | Provisioning | Purpose |
 |---|---|---|---|
-| `VITE_API_BASE_URL` | **Vercel** | Yes (split deploy) | Public HTTPS origin of Render Express API (e.g. `https://fintrack-api.onrender.com`, no trailing slash) |
-| `NODE_ENV` | **Render API** | Yes | Set to `production` |
-| `DATABASE_URL` | **Render API** | Yes | Aiven MySQL 8 URI (`mysql://avnadmin:...@host.aivencloud.com:PORT/defaultdb?ssl-mode=REQUIRED`) |
-| `DATABASE_SSL_CA_CERT` | **Render API** | Recommended (Aiven) | Aiven `ca.pem` certificate content (PEM with `\n` or base64-encoded PEM) for strict TLS verification |
-| `DATABASE_SSL_CA_PATH` | **Render API** | Alternative to `CA_CERT` | Path to mounted Render Secret File (e.g. `/etc/secrets/aiven-ca.pem`) |
-| `DATABASE_SSL_REJECT_UNAUTHORIZED` | **Render API** | No (default `true`) | Keep `true` in production with Aiven CA cert |
-| `GEMINI_API_KEY` | **Render API** | Yes (for AI & OCR) | Server-side Google Gemini API key (never exposed to browser) |
-| `SESSION_SIGNING_SECRET` | **Render API** | Yes | 64-char random hex secret (`openssl rand -hex 32`; auto-generated by `render.yaml`) |
-| `DOCUMENT_SIGNING_SECRET` | **Render API** | Yes | 64-char random hex secret for HMAC-SHA256 temporary document links (auto-generated by `render.yaml`) |
-| `SESSION_TTL_HOURS` | **Render API** | No (default `168`) | Session cookie & database TTL in hours |
-| `APP_URL` | **Render API** | Yes | Exact Vercel frontend URL (no trailing slash), e.g. `https://fintrack.vercel.app` |
-| `CORS_ALLOWED_ORIGINS` | **Render API** | Yes | Comma-separated allowed frontend origins, e.g. `https://fintrack.vercel.app` |
-| `DOCUMENT_STORAGE_DRIVER` | **Render API** | Yes | `r2` (Cloudflare R2 / S3-compatible) in production; `local` in local dev |
-| `DOCUMENT_S3_BUCKET` | **Render API** | Yes (`driver=r2`) | Private Cloudflare R2 bucket name (e.g. `fintrack-private-docs`) |
-| `DOCUMENT_S3_REGION` | **Render API** | Yes (`driver=r2`) | Set to `auto` for Cloudflare R2 |
-| `DOCUMENT_S3_ENDPOINT` | **Render API** | Yes (`driver=r2`) | `https://<CLOUDFLARE_ACCOUNT_ID>.r2.cloudflarestorage.com` |
-| `DOCUMENT_S3_ACCESS_KEY_ID` | **Render API** | Yes (`driver=r2`) | Cloudflare R2 API Token Access Key ID (Object Read & Write) |
-| `DOCUMENT_S3_SECRET_ACCESS_KEY` | **Render API** | Yes (`driver=r2`) | Cloudflare R2 API Token Secret Access Key |
-| `DOCUMENT_S3_PREFIX` | **Render API** | No (default `documents`) | Optional key prefix inside private R2 bucket |
-| `DOCUMENT_SIGNED_URL_TTL_SECONDS` | **Render API** | No (default `300`) | Short-lived signed preview/download link lifetime (30–900s) |
-| `AI_ANALYTICS_SERVICE_URL` | **Render API** | Yes (if FastAPI deployed) | Public Render FastAPI URL (`https://fintrack-ai-analytics.onrender.com`) or internal `host:port` on paid Render plans |
-| `AI_ANALYTICS_SERVICE_KEY` | **Render API + FastAPI** | Yes (if FastAPI deployed) | Shared secret sent in `X-FinTrack-Service-Key` header (must match on both services) |
-| `AI_ANALYTICS_TIMEOUT_MS` | **Render API** | No (default `8000`) | Upstream FastAPI request timeout in milliseconds |
+| `VITE_API_BASE_URL` | **Vercel** | Manual | Public HTTPS origin of Render Express API (e.g. `https://fintrack-api.onrender.com`, no trailing slash) |
+| `NODE_ENV` | **Render API** | Fixed (`production`) | Production runtime mode |
+| `NODE_VERSION` | **Render API** | Fixed (`22.14.0`) | Pinned Node.js LTS runtime |
+| `NODE_OPTIONS` | **Render API** | Fixed (`--max-old-space-size=384`) | Keeps Node heap safely inside Render Free 512 MB RAM |
+| `DATABASE_URL` | **Render API** | Manual secret | Oracle Cloud MySQL HeatWave URI via OCI NLB (`mysql://...`) or optional Aiven MySQL URI |
+| `DATABASE_SSL_CA_CERT` | **Render API** | Manual secret | Provider CA certificate PEM (escaped `\n` or base64) for strict TLS verification |
+| `DATABASE_SSL_CA_PATH` | **Render API** | Manual secret file | Render Secret File path (e.g. `/etc/secrets/oracle-mysql-ca.pem`) |
+| `DATABASE_SSL_REJECT_UNAUTHORIZED` | **Render API** | Fixed (`true`) | Strict TLS certificate validation is enforced; `false` is rejected |
+| `DATABASE_CONNECTION_LIMIT` | **Render API** | Fixed (`5`) | Conservative Prisma pool size for Render Free |
+| `RUN_MIGRATIONS_ON_START` | **Render API** | Toggle (`true` → `false`) | Runs idempotent `prisma migrate deploy` on initial deploy; set `false` afterward for faster cold starts |
+| `GEMINI_API_KEY` | **Render API** | Manual secret | Server-side Google Gemini API key (never exposed to Vercel/browser) |
+| `GEMINI_TIMEOUT_MS` | **Render API** | Optional (`20000`) | Bounded Gemini request timeout in ms |
+| `SESSION_SIGNING_SECRET` | **Render API** | Auto-generated | 64-char random hex secret (`render.yaml` `generateValue: true`) |
+| `DOCUMENT_SIGNING_SECRET` | **Render API** | Auto-generated | 64-char random hex secret for HMAC-SHA256 temporary document links |
+| `SESSION_TTL_HOURS` | **Render API** | Fixed (`168`) | Session cookie & database TTL in hours (7 days) |
+| `APP_URL` | **Render API** | Manual | Exact Vercel frontend HTTPS origin (no trailing slash) |
+| `CORS_ALLOWED_ORIGINS` | **Render API** | Manual | Comma-separated allowed frontend HTTPS origins for credentialed CORS & CSRF |
+| `DOCUMENT_STORAGE_DRIVER` | **Render API** | Fixed (`r2`) | `r2` (Cloudflare R2 private bucket) in production; `local` in dev |
+| `DOCUMENT_S3_BUCKET` | **Render API** | Manual | Private Cloudflare R2 bucket name (public access disabled) |
+| `DOCUMENT_S3_REGION` | **Render API** | Fixed (`auto`) | Must be `auto` for Cloudflare R2 |
+| `DOCUMENT_S3_ENDPOINT` | **Render API** | Manual | `https://<CLOUDFLARE_ACCOUNT_ID>.r2.cloudflarestorage.com` |
+| `DOCUMENT_S3_ACCESS_KEY_ID` | **Render API** | Manual secret | Scoped R2 Object Read & Write Access Key ID |
+| `DOCUMENT_S3_SECRET_ACCESS_KEY` | **Render API** | Manual secret | Scoped R2 Object Read & Write Secret Access Key |
+| `DOCUMENT_S3_PREFIX` | **Render API** | Fixed (`documents`) | Object key prefix inside private R2 bucket |
+| `DOCUMENT_SIGNED_URL_TTL_SECONDS` | **Render API** | Fixed (`300`) | Signed temporary download link TTL (30–900s) |
+| `AI_ANALYTICS_SERVICE_URL` | **Render API** | Manual | Public HTTPS URL of Render FastAPI service (`https://fintrack-ai-analytics.onrender.com`) |
+| `AI_ANALYTICS_SERVICE_KEY` | **Render API + FastAPI** | **Match both services** | Shared secret sent via `X-FinTrack-Service-Key` (`openssl rand -hex 32`) |
+| `AI_ANALYTICS_TIMEOUT_MS` | **Render API** | Fixed (`15000`) | Per-attempt FastAPI timeout with bounded retry for Render Free cold starts |
 
-> **Important Render Port Note**: Do **not** set `API_PORT` on Render. Render injects `PORT` dynamically, and both Express (`apps/api/src/server.ts`) and FastAPI (`services/ai-analytics/Dockerfile`) bind `0.0.0.0` on `PORT`.
+> **Render Port Note**: Do **not** set `API_PORT` on Render. Render injects `PORT` dynamically, and both Express (`apps/api/src/server.ts`) and FastAPI (`services/ai-analytics/Dockerfile`) bind `0.0.0.0` on `PORT`.
 
 ---
 
 ## Local Development Setup
 
-### 1. Prerequisites
-- Node.js 22+ and npm
-- MySQL 8.0+ (local or Aiven)
-- Python 3.11+ (optional, for running the FastAPI analytics microservice locally)
-
-### 2. Install & Configure
 ```bash
 git clone <your-repo-url>
 cd fintrack
 cp .env.example .env
-# Edit .env with your DATABASE_URL, GEMINI_API_KEY, and signing secrets
 npm ci
-```
-
-### 3. Database Migration & Seed (MySQL)
-```bash
-# Validate Prisma schema
 npm run db:validate
-
-# Generate Prisma Client
 npm run db:generate
-
-# Run migrations against local MySQL
-npm run db:migrate
-
-# Or deploy existing migrations (supports Aiven MySQL TLS automatically)
-npm run db:deploy
-
-# (Optional) Seed sample development data
-npm run db:seed
+npm run db:deploy   # applies existing MySQL migrations safely
+npm run dev         # Frontend + Express API v1 on http://localhost:3000
 ```
 
-### 4. Start the Application
-```bash
-# Full-stack dev server (Frontend + Express API v1 on http://localhost:3000)
-npm run dev
-```
-
-### 5. Optional: Start the Python FastAPI Analytics Service Locally
+Optional local Python FastAPI Analytics Service:
 ```bash
 cd services/ai-analytics
 python3 -m venv .venv
@@ -118,98 +99,37 @@ uvicorn main:app --host 0.0.0.0 --port 8000
 ## Running Tests & Quality Checks
 
 ```bash
-# TypeScript typecheck
-npm run lint
+npm run lint              # TypeScript typecheck (tsc --noEmit)
+npm run build             # Production Vite frontend build (dist/)
+npm run db:validate       # Prisma MySQL schema validation
+npm run test:unit         # Unit, security, Oracle/Aiven TLS, R2, and financial math tests
+npm run test:integration  # Full Express API v1 integration suites
+npm test                  # All unit + integration suites
+```
 
-# Production frontend bundle
-npm run build
-
-# Unit, security, Cloudflare R2, Aiven TLS, and financial reconciliation tests
-npm run test:unit
-
-# Backend API integration test suite
-npm run test:integration
-
-# Full Node.js test suite
-npm test
-
-# Python FastAPI analytics tests (inside services/ai-analytics venv)
-python3 -m unittest services/ai-analytics/test_analytics_engine.py
+Python FastAPI tests (inside `services/ai-analytics` venv or GitHub Actions CI):
+```bash
+cd services/ai-analytics
+python3 -m py_compile main.py models.py analytics_engine.py test_analytics_engine.py
+pytest -v test_analytics_engine.py
 ```
 
 ---
 
-## Production Deployment Guide (Vercel + Render + Aiven + Cloudflare R2)
+## Deployment Summary (Quick Order)
 
-Follow this exact deployment order so every service receives its upstream credentials cleanly:
+See **[`docs/FINAL_DEPLOYMENT_GUIDE.md`](./docs/FINAL_DEPLOYMENT_GUIDE.md)** for full step-by-step console screenshots/instructions, OCI NSGs, strict TLS certificate setup, encrypted backups, and troubleshooting.
 
-### Step 1: Push Repository to GitHub
-1. Sync this project to your GitHub repository.
-2. Confirm `.env` is **not** committed (only `.env.example`, `render.yaml`, `vercel.json`, `railway.json`, `package-lock.json`, and `bun.lock`).
-
-### Step 2: Provision Aiven MySQL 8 Database
-1. Sign in to [Aiven Console](https://console.aiven.io/) → **Create service** → **MySQL** (version 8, Free or Starter plan).
-2. Wait until the service status is **Running**.
-3. From the **Overview** tab:
-   - Copy the **Service URI** (`mysql://avnadmin:PASSWORD@mysql-xxx.aivencloud.com:PORT/defaultdb?ssl-mode=REQUIRED`).
-   - Download the **CA Certificate** (`ca.pem`).
-4. FinTrack's `env.ts` and `npm run db:deploy` automatically translate Aiven's `?ssl-mode=REQUIRED` into Prisma's MySQL TLS parameters (`sslaccept=strict` + `sslcert=<ca.pem>`). You can supply `ca.pem` on Render in either of two ways:
-   - **Option A (Render Env Var)**: Base64-encode it locally (`base64 -w 0 ca.pem`) and paste into `DATABASE_SSL_CA_CERT`.
-   - **Option B (Render Secret File)**: Upload `ca.pem` in Render → **Secret Files** as `aiven-ca.pem` and set `DATABASE_SSL_CA_PATH=/etc/secrets/aiven-ca.pem`.
-
-### Step 3: Create Private Cloudflare R2 Bucket & API Token
-1. Open **Cloudflare Dashboard → R2 Object Storage** → **Create bucket** (e.g. `fintrack-private-docs`).
-2. Keep **Public Access / R2.dev subdomain DISABLED** (private bucket only).
-3. Copy your **Cloudflare Account ID** so your S3 endpoint is:
-   `https://<CLOUDFLARE_ACCOUNT_ID>.r2.cloudflarestorage.com`
-4. Go to **R2 → Manage R2 API Tokens → Create API Token**:
-   - Permission: **Object Read & Write**
-   - Scope: Apply only to your `fintrack-private-docs` bucket
-5. Save the generated **Access Key ID** and **Secret Access Key**.
-
-### Step 4: Deploy Both Backend Services on Render via Blueprint (`render.yaml`)
-1. Open [Render Dashboard](https://dashboard.render.com/) → **New + → Blueprint**.
-2. Connect your GitHub repository. Render reads `/render.yaml` and creates two services:
-   - **`fintrack-api`** (Node.js Web Service)
-     - Build Command: `npm ci && npm run db:generate`
-     - Start Command: `npm run db:deploy && npm run start:api`
-     - Health Check Path: `/api/v1/health`
-   - **`fintrack-ai-analytics`** (Docker Web Service, root `services/ai-analytics`)
-     - Dockerfile: `services/ai-analytics/Dockerfile` (binds `0.0.0.0:${PORT:-8000}`)
-     - Health Check Path: `/health`
-3. Generate one shared secret (`openssl rand -hex 32`) for `AI_ANALYTICS_SERVICE_KEY` and set it identically on **both** Render services.
-4. Fill in the remaining `sync: false` environment variables on `fintrack-api`:
-   - `DATABASE_URL` (Aiven MySQL 8 Service URI)
-   - `DATABASE_SSL_CA_CERT` (base64 or PEM `ca.pem`) or `DATABASE_SSL_CA_PATH`
-   - `GEMINI_API_KEY` (from Google AI Studio)
-   - `DOCUMENT_S3_BUCKET`, `DOCUMENT_S3_ENDPOINT`, `DOCUMENT_S3_ACCESS_KEY_ID`, `DOCUMENT_S3_SECRET_ACCESS_KEY`
-   - Temporary placeholder for `APP_URL` and `CORS_ALLOWED_ORIGINS` until Step 5 completes
-5. Once `fintrack-ai-analytics` finishes deploying, copy its Render URL (e.g. `https://fintrack-ai-analytics.onrender.com`), verify `GET /health` returns `{"status":"ok"}`, and set `AI_ANALYTICS_SERVICE_URL` on `fintrack-api`.
-6. Open `https://<your-fintrack-api>.onrender.com/api/v1/health` and verify:
-   - `"database": { "configured": true, "connected": true, "tlsEnabled": true }`
-   - `"storage": { "driver": "r2", "configured": true }`
-
-### Step 5: Deploy Frontend on Vercel
-1. Open [Vercel](https://vercel.com/) → **Add New Project** → import your GitHub repository (Root Directory `/`).
-2. Vercel automatically uses `/vercel.json` (`vite`, `npm run build`, output `dist`, SPA rewrites, and security headers).
-3. Add Environment Variable:
-   - `VITE_API_BASE_URL` = `https://<your-fintrack-api>.onrender.com` *(no trailing slash)*
-4. Deploy and copy your live Vercel URL (e.g. `https://fintrack.vercel.app`).
-
-### Step 6: Finalize Production CORS & Cookie Auth on Render
-1. In Render → `fintrack-api` → **Environment**, set both variables to your exact Vercel HTTPS origin (no trailing slash):
-   - `APP_URL` = `https://fintrack.vercel.app`
-   - `CORS_ALLOWED_ORIGINS` = `https://fintrack.vercel.app`
-2. Save changes (Render redeploys automatically).
-3. Verify end-to-end on your Vercel domain:
-   - Register/login (confirms cross-origin `HttpOnly; Secure; SameSite=None; Partitioned` cookie + CSRF + Aiven MySQL persistence)
-   - Upload a receipt in **Receipts & Documents** (confirms Cloudflare R2 upload, Gemini OCR, and signed temporary download)
-   - Run **Cash Flow Forecast** (confirms Render FastAPI analytics connectivity)
+1. **GitHub**: Sync repository and confirm `.github/workflows/ci.yml` passes (including isolated MySQL 8.4 migrations, Python pytest, and Docker build).
+2. **Oracle Cloud Always Free**: Provision MySQL HeatWave (8.4 LTS / 8.0) in private subnet + Always Free OCI Network Load Balancer (L4 TCP `3306`) + NSGs restricted to Render regional outbound IPs + BYOC TLS CA certificate + `fintrack_db` and restricted `fintrack_app` user (`REQUIRE SSL`).
+3. **Cloudflare R2**: Create private bucket (no public R2.dev access), set billing alert, and generate scoped Object Read & Write API token.
+4. **Google Gemini API**: Generate free-tier API key from Google AI Studio (server-side only).
+5. **Render Blueprint (`render.yaml`)**: Deploy `fintrack-ai-analytics` (Docker Free) and `fintrack-api` (Node Free), verify `/health`, `/api/v1/health`, and `/api/v1/ready`, then flip `RUN_MIGRATIONS_ON_START=false` for fast cold starts.
+6. **Vercel Hobby (`vercel.json`)**: Deploy frontend with `VITE_API_BASE_URL=https://<your-fintrack-api>.onrender.com`, then set `APP_URL` and `CORS_ALLOWED_ORIGINS` on Render to your exact Vercel HTTPS URL.
 
 ---
 
-## Alternative Deployment: Railway (`railway.json`)
+## Optional Alternative Platforms Preserved
 
-Existing Railway deployment configurations remain intact for flexibility:
-- Express API: `/railway.json` (`npm ci && npm run db:generate` → `npm run db:deploy && npm run start:api`, healthcheck `/api/v1/health`)
-- Python FastAPI AI Service: `/services/ai-analytics/railway.json` (Dockerfile, healthcheck `/health`)
+- **Aiven MySQL 8**: Supported out-of-the-box by `apps/api/src/config/env.ts` and `apps/api/scripts/prismaDeploy.ts` via `DATABASE_URL` + `DATABASE_SSL_CA_CERT` / `DATABASE_SSL_CA_PATH`.
+- **Railway**: `/railway.json` and `/services/ai-analytics/railway.json` remain intact for future flexibility.

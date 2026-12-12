@@ -14,13 +14,20 @@ export interface MysqlTlsOptions {
   caCertPem?: string;
   caCertPath?: string;
   rejectUnauthorized?: boolean;
+  connectionLimit?: number;
+  poolTimeoutSeconds?: number;
+  connectTimeoutSeconds?: number;
 }
+
+export type MysqlProviderHint = 'oracle-mysql-heatwave' | 'aiven-mysql' | 'mysql';
 
 export interface ParsedDatabaseUrl {
   url: string | undefined;
   configured: boolean;
   tlsEnabled: boolean;
   caConfigured: boolean;
+  databaseName: string;
+  providerHint: MysqlProviderHint;
   invalidReason?: string;
 }
 
@@ -30,7 +37,7 @@ let cachedCaPath: string | null = null;
 /**
  * Decodes an inline PEM string (with real or escaped `\n` newlines) or base64-encoded PEM
  * certificate and materializes it to a private `0600` runtime file for Prisma MySQL TLS
- * (e.g. Aiven MySQL 8 `ca.pem` stored in a Render environment variable).
+ * (e.g. Oracle Cloud MySQL HeatWave CA bundle or optional Aiven `ca.pem` stored in Render env).
  */
 export function materializeMysqlCaCert(rawInput: string | undefined): string | undefined {
   if (!rawInput) return undefined;
@@ -70,20 +77,53 @@ export function materializeMysqlCaCert(rawInput: string | undefined): string | u
   return cachedCaPath ?? targetPath;
 }
 
+function detectProviderHint(hostname: string): MysqlProviderHint {
+  const host = hostname.toLowerCase();
+  if (
+    host.endsWith('.oraclevcn.com') ||
+    host.endsWith('.oraclecloud.com') ||
+    host.endsWith('.oci.oraclecloud.com')
+  ) {
+    return 'oracle-mysql-heatwave';
+  }
+  if (host.endsWith('.aivencloud.com')) {
+    return 'aiven-mysql';
+  }
+  return 'mysql';
+}
+
+function isLocalHostname(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === 'mysql';
+}
+
 /**
  * Normalizes and validates DATABASE_URL strictly for Prisma's MySQL datasource (`mysql://`).
+ * - Supports Oracle Cloud Always Free MySQL HeatWave (primary) and optional Aiven/external MySQL 8/8.4
+ * - Supports URL-encoded credentials safely
  * - Strips accidental wrapping quotes from Secrets panels or `.env` files
  * - Normalizes common MySQL aliases (`mysql2://`, `mariadb://`, `jdbc:mysql://`) to `mysql://`
- * - Translates Aiven MySQL TLS query parameters (`ssl-mode=REQUIRED`, `sslmode=require`)
- *   into Prisma-compatible TLS parameters (`sslaccept=strict`, `sslcert=<path>`)
- * - Rejects placeholder values and non-MySQL protocols so Prisma never throws a datasource validation error
+ * - Translates standard MySQL TLS query parameters (`ssl-mode`, `sslmode`, `sslMode`)
+ *   into Prisma-compatible strict TLS parameters (`sslaccept=strict`, `sslcert=<path>`)
+ * - Enforces strict TLS certificate validation — refuses `accept_invalid_certs` or
+ *   `DATABASE_SSL_REJECT_UNAUTHORIZED=false` so TLS certificate validation is never silently disabled
+ * - Applies conservative Prisma pool/timeout parameters for Render Free (512 MB RAM) when requested
  */
 export function parseMysqlDatabaseUrl(
   rawInput: string | undefined,
   tlsOptions: MysqlTlsOptions = {}
 ): ParsedDatabaseUrl {
+  const emptyResult: ParsedDatabaseUrl = {
+    url: undefined,
+    configured: false,
+    tlsEnabled: false,
+    caConfigured: false,
+    databaseName: 'fintrack_db',
+    providerHint: 'mysql',
+  };
+
   if (!rawInput) {
-    return { url: undefined, configured: false, tlsEnabled: false, caConfigured: false };
+    return emptyResult;
   }
 
   let cleaned = rawInput.trim();
@@ -95,13 +135,15 @@ export function parseMysqlDatabaseUrl(
   }
 
   if (!cleaned) {
-    return { url: undefined, configured: false, tlsEnabled: false, caConfigured: false };
+    return emptyResult;
   }
 
   const lower = cleaned.toLowerCase();
   const isPlaceholder =
     cleaned.includes('YOUR_MYSQL_USER') ||
     cleaned.includes('YOUR_MYSQL_PASSWORD') ||
+    cleaned.includes('YOUR_ORACLE_PASSWORD') ||
+    cleaned.includes('YOUR_AIVEN_PASSWORD') ||
     cleaned.includes('placeholder:placeholder') ||
     cleaned.includes('MY_DATABASE_URL') ||
     cleaned.includes('MY_MYSQL_URL') ||
@@ -109,7 +151,15 @@ export function parseMysqlDatabaseUrl(
     lower === 'null';
 
   if (isPlaceholder) {
-    return { url: undefined, configured: false, tlsEnabled: false, caConfigured: false };
+    return emptyResult;
+  }
+
+  if (tlsOptions.rejectUnauthorized === false) {
+    return {
+      ...emptyResult,
+      invalidReason:
+        'DATABASE_SSL_REJECT_UNAUTHORIZED=false is prohibited. Strict TLS certificate validation is required; configure DATABASE_SSL_CA_CERT or DATABASE_SSL_CA_PATH instead.',
+    };
   }
 
   // Normalize common MySQL driver schemes to Prisma's required `mysql://` protocol
@@ -125,10 +175,7 @@ export function parseMysqlDatabaseUrl(
 
   if (!cleaned.startsWith('mysql://')) {
     return {
-      url: undefined,
-      configured: false,
-      tlsEnabled: false,
-      caConfigured: false,
+      ...emptyResult,
       invalidReason: 'DATABASE_URL must start with the protocol mysql:// for Prisma MySQL datasource.',
     };
   }
@@ -138,34 +185,49 @@ export function parseMysqlDatabaseUrl(
     parsed = new URL(cleaned);
     if (parsed.protocol !== 'mysql:' || !parsed.hostname) {
       return {
-        url: undefined,
-        configured: false,
-        tlsEnabled: false,
-        caConfigured: false,
+        ...emptyResult,
         invalidReason: 'DATABASE_URL is not a valid mysql:// connection URL.',
       };
     }
   } catch {
     return {
-      url: undefined,
-      configured: false,
-      tlsEnabled: false,
-      caConfigured: false,
+      ...emptyResult,
       invalidReason: 'DATABASE_URL could not be parsed as a valid mysql:// URL.',
     };
   }
 
-  // Handle Aiven & managed MySQL TLS parameters cleanly for Prisma MySQL connector
+  const explicitSslAccept = parsed.searchParams.get('sslaccept')?.trim().toLowerCase();
+  if (explicitSslAccept === 'accept_invalid_certs') {
+    return {
+      ...emptyResult,
+      invalidReason:
+        'DATABASE_URL contains sslaccept=accept_invalid_certs, which disables TLS certificate validation. Use sslaccept=strict with DATABASE_SSL_CA_CERT or DATABASE_SSL_CA_PATH.',
+    };
+  }
+
   const sslModeParam = (
     parsed.searchParams.get('ssl-mode') ||
     parsed.searchParams.get('sslmode') ||
+    parsed.searchParams.get('sslMode') ||
     ''
   )
     .trim()
     .toUpperCase();
 
+  if (sslModeParam === 'DISABLED' || sslModeParam === 'NONE' || sslModeParam === 'OFF') {
+    return {
+      ...emptyResult,
+      invalidReason:
+        'Disabling TLS via ssl-mode=DISABLED is not permitted for production MySQL connections.',
+    };
+  }
+
+  const providerHint = detectProviderHint(parsed.hostname);
+  const databaseName = parsed.pathname.replace(/^\/+/, '').trim() || 'fintrack_db';
+
   const isManagedTlsHost =
-    parsed.hostname.endsWith('.aivencloud.com') ||
+    providerHint === 'oracle-mysql-heatwave' ||
+    providerHint === 'aiven-mysql' ||
     parsed.hostname.endsWith('.psdb.cloud') ||
     parsed.hostname.endsWith('.tidbcloud.com');
 
@@ -178,40 +240,77 @@ export function parseMysqlDatabaseUrl(
     Boolean(materializedCaPath) ||
     isManagedTlsHost ||
     Boolean(parsed.searchParams.get('sslcert')) ||
-    Boolean(parsed.searchParams.get('sslaccept')) ||
+    Boolean(explicitSslAccept) ||
     ['REQUIRED', 'REQUIRE', 'VERIFY_CA', 'VERIFY_IDENTITY', 'VERIFY-CA', 'VERIFY-FULL'].includes(
       sslModeParam
     );
 
-  // Strip Aiven's `ssl-mode` / `sslmode` param because Prisma's MySQL driver uses `sslaccept` & `sslcert`
-  if (parsed.searchParams.has('ssl-mode') || parsed.searchParams.has('sslmode')) {
-    parsed.searchParams.delete('ssl-mode');
-    parsed.searchParams.delete('sslmode');
+  let mutatedParams = false;
+
+  // Strip generic MySQL CLI/JDBC ssl-mode params because Prisma's MySQL driver uses `sslaccept` & `sslcert`
+  for (const legacyKey of ['ssl-mode', 'sslmode', 'sslMode']) {
+    if (parsed.searchParams.has(legacyKey)) {
+      parsed.searchParams.delete(legacyKey);
+      mutatedParams = true;
+    }
   }
 
   let caConfigured = Boolean(parsed.searchParams.get('sslcert'));
   if (materializedCaPath && !parsed.searchParams.has('sslcert')) {
     parsed.searchParams.set('sslcert', materializedCaPath);
     caConfigured = true;
+    mutatedParams = true;
   }
 
   if (wantsTls && !parsed.searchParams.has('sslaccept')) {
-    const acceptMode =
-      tlsOptions.rejectUnauthorized === false ? 'accept_invalid_certs' : 'strict';
-    parsed.searchParams.set('sslaccept', acceptMode);
+    parsed.searchParams.set('sslaccept', 'strict');
+    mutatedParams = true;
   }
 
-  // Preserve exact URL string when no TLS query rewriting was needed
-  const finalUrl =
-    wantsTls || cleaned.includes('ssl-mode') || cleaned.includes('sslmode')
-      ? parsed.toString()
-      : cleaned;
+  // Apply safe connection pooling and timeout parameters for remote / cloud MySQL hosts
+  // (or when explicitly supplied via environment options) without altering simple local URLs.
+  const shouldApplyPoolDefaults =
+    !isLocalHostname(parsed.hostname) ||
+    tlsOptions.connectionLimit !== undefined ||
+    tlsOptions.poolTimeoutSeconds !== undefined ||
+    tlsOptions.connectTimeoutSeconds !== undefined;
+
+  if (shouldApplyPoolDefaults) {
+    if (!parsed.searchParams.has('connection_limit')) {
+      const limit = Math.max(
+        1,
+        Math.min(20, Math.round(tlsOptions.connectionLimit ?? 5))
+      );
+      parsed.searchParams.set('connection_limit', String(limit));
+      mutatedParams = true;
+    }
+    if (!parsed.searchParams.has('pool_timeout')) {
+      const poolTimeout = Math.max(
+        5,
+        Math.min(60, Math.round(tlsOptions.poolTimeoutSeconds ?? 20))
+      );
+      parsed.searchParams.set('pool_timeout', String(poolTimeout));
+      mutatedParams = true;
+    }
+    if (!parsed.searchParams.has('connect_timeout')) {
+      const connectTimeout = Math.max(
+        5,
+        Math.min(60, Math.round(tlsOptions.connectTimeoutSeconds ?? 15))
+      );
+      parsed.searchParams.set('connect_timeout', String(connectTimeout));
+      mutatedParams = true;
+    }
+  }
+
+  const finalUrl = mutatedParams ? parsed.toString() : cleaned;
 
   return {
     url: finalUrl,
     configured: true,
     tlsEnabled: wantsTls,
     caConfigured,
+    databaseName,
+    providerHint,
   };
 }
 
@@ -226,10 +325,18 @@ export interface ServerEnv {
   databaseInvalidReason: string | undefined;
   databaseTlsEnabled: boolean;
   databaseCaConfigured: boolean;
+  databaseName: string;
+  databaseProviderHint: MysqlProviderHint;
   appUrl: string | undefined;
   corsAllowedOrigins: string[];
   sessionSigningSecret: string;
   sessionTtlHours: number;
+}
+
+function parseOptionalPositiveInt(raw: string | undefined): number | undefined {
+  if (!raw?.trim()) return undefined;
+  const n = Number(raw.trim());
+  return Number.isFinite(n) && n > 0 ? Math.round(n) : undefined;
 }
 
 export function loadServerEnv(): ServerEnv {
@@ -238,6 +345,9 @@ export function loadServerEnv(): ServerEnv {
     caCertPath: process.env.DATABASE_SSL_CA_PATH,
     caCertPem: process.env.DATABASE_SSL_CA_CERT,
     rejectUnauthorized: rejectUnauthorizedEnv === 'false' ? false : true,
+    connectionLimit: parseOptionalPositiveInt(process.env.DATABASE_CONNECTION_LIMIT),
+    poolTimeoutSeconds: parseOptionalPositiveInt(process.env.DATABASE_POOL_TIMEOUT_SECONDS),
+    connectTimeoutSeconds: parseOptionalPositiveInt(process.env.DATABASE_CONNECT_TIMEOUT_SECONDS),
   });
 
   const origins = (process.env.CORS_ALLOWED_ORIGINS || '')
@@ -260,6 +370,8 @@ export function loadServerEnv(): ServerEnv {
     databaseInvalidReason: parsedDb.invalidReason,
     databaseTlsEnabled: parsedDb.tlsEnabled,
     databaseCaConfigured: parsedDb.caConfigured,
+    databaseName: parsedDb.databaseName,
+    databaseProviderHint: parsedDb.providerHint,
     appUrl: normalizedAppUrl,
     corsAllowedOrigins: Array.from(new Set(origins)),
     sessionSigningSecret:

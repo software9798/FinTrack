@@ -16,6 +16,7 @@ import {
 import {
   aiRateLimiter,
   authRateLimiter,
+  documentUploadRateLimiter,
   invitationRateLimiter,
   passwordRecoveryRateLimiter,
 } from '../middleware/rateLimitMiddleware';
@@ -141,6 +142,28 @@ v1Router.get(
         '/notifications',
         '/system',
       ],
+    });
+  })
+);
+
+v1Router.get(
+  '/ready',
+  asyncHandler(async (_req, res) => {
+    const db = await checkDatabaseHealth({ retries: 2 });
+    const storage = getDocumentStorageStatus();
+    const ready = db.connected && storage.configured;
+    res.status(ready ? 200 : 503).json({
+      success: ready,
+      data: {
+        service: 'fintrack-api',
+        version: 'v1',
+        ready,
+        database: db,
+        storage,
+      },
+      meta: {
+        timestamp: new Date().toISOString(),
+      },
     });
   })
 );
@@ -836,6 +859,7 @@ documentsRouter.get('/signed/:token', asyncHandler(documentCtrl.serveSignedDocum
 const workspaceDocumentsRouter = Router();
 workspaceDocumentsRouter.post(
   '/upload',
+  documentUploadRateLimiter,
   aiRateLimiter,
   documentCtrl.documentUploadMiddleware,
   asyncHandler(documentCtrl.workspaceUploadDocument)
@@ -883,6 +907,7 @@ const authDocumentsRouter = Router();
 authDocumentsRouter.use(requireAuth, requireWorkspaceAccess());
 authDocumentsRouter.post(
   '/upload',
+  documentUploadRateLimiter,
   aiRateLimiter,
   requireWorkspaceAccess([...ACCOUNTING_WRITE_ROLES]),
   documentCtrl.documentUploadMiddleware,

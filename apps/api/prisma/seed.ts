@@ -1,12 +1,12 @@
 import dotenv from 'dotenv';
 import { PrismaClient } from '@prisma/client';
-import { parseMysqlDatabaseUrl } from '../src/config/env';
+import { loadServerEnv } from '../src/config/env';
 import { hashPassword } from '../src/utils/security';
 
 dotenv.config();
 
 async function seed() {
-  const { url: databaseUrl, invalidReason } = parseMysqlDatabaseUrl(process.env.DATABASE_URL);
+  const { databaseUrl, databaseInvalidReason: invalidReason } = loadServerEnv();
   if (!databaseUrl) {
     throw new Error(
       invalidReason ||

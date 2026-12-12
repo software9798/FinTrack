@@ -1,12 +1,15 @@
-# Render Blueprint for FinTrack Backend Services
-# - fintrack-api: Node.js + Express REST API + Prisma (Aiven MySQL 8 + Cloudflare R2 + Gemini)
-# - fintrack-ai-analytics: Python FastAPI + Pandas + NumPy + Scikit-learn microservice
+# Render Blueprint for FinTrack v2.4.0 Zero-Cost Cloud Deployment
+# - fintrack-api: Node.js + Express REST API + Prisma (Oracle Cloud Always Free MySQL HeatWave + Cloudflare R2 + Gemini)
+# - fintrack-ai-analytics: Python FastAPI + Pandas + NumPy + Scikit-learn microservice (Docker)
 #
 # Notes:
-# - Frontend (React + Vite) is deployed on Vercel using /vercel.json.
-# - MySQL 8 database is hosted externally on Aiven (connect via DATABASE_URL + TLS).
+# - Frontend (React + Vite) is deployed on Vercel Hobby using /vercel.json.
+# - Primary database is Oracle Cloud Always Free MySQL HeatWave (MySQL 8.4/8.0) via OCI Network Load Balancer + strict TLS.
+#   (Aiven MySQL 8 remains supported as an optional alternative without code changes.)
 # - Private receipts/documents are stored in Cloudflare R2 (DOCUMENT_STORAGE_DRIVER=r2).
-# - Default plan is `free` for quick onboarding; switch to `starter` for always-on production (no spin-down).
+# - Render Free provides 750 shared free instance hours/month per workspace (512 MB RAM, 15-min inactivity spin-down).
+# - Render Free does not support paid preDeployCommand; after the initial schema migration succeeds,
+#   set RUN_MIGRATIONS_ON_START=false on fintrack-api for faster cold starts (flip back to true only when deploying new migrations).
 
 services:
   - type: web
@@ -23,12 +26,30 @@ services:
         value: production
       - key: NODE_VERSION
         value: 22.14.0
-      # Aiven MySQL 8 connection URI (e.g. mysql://avnadmin:PASSWORD@host.aivencloud.com:PORT/defaultdb?ssl-mode=REQUIRED)
+      # Keep Node.js heap safely inside Render Free 512 MB RAM ceiling
+      - key: NODE_OPTIONS
+        value: --max-old-space-size=384
+      # Oracle Cloud MySQL HeatWave connection URI (via OCI NLB hostname/IP + TLS) or optional Aiven MySQL URI.
+      # URL-encode special characters in passwords. Example:
+      # mysql://fintrack_app:ENCODED_PASS@<OCI_NLB_DNS_OR_HOST>:3306/fintrack_db?ssl-mode=VERIFY_IDENTITY
       - key: DATABASE_URL
         sync: false
-      # Optional: Paste Aiven ca.pem (raw PEM or base64) here, OR upload ca.pem as a Render Secret File and set DATABASE_SSL_CA_PATH=/etc/secrets/aiven-ca.pem
+      # Provider CA certificate (Oracle Cloud MySQL HeatWave CA / BYOC CA or optional Aiven ca.pem)
+      # Option A: Paste PEM (escaped \n) or base64-encoded PEM in DATABASE_SSL_CA_CERT
       - key: DATABASE_SSL_CA_CERT
         sync: false
+      # Option B: Upload CA bundle as a Render Secret File and set path (e.g. /etc/secrets/oracle-mysql-ca.pem)
+      - key: DATABASE_SSL_CA_PATH
+        sync: false
+      # Strict TLS certificate validation is mandatory; FinTrack rejects false
+      - key: DATABASE_SSL_REJECT_UNAUTHORIZED
+        value: "true"
+      # Conservative Prisma connection pool for Render Free (512 MB RAM) + Oracle Always Free MySQL
+      - key: DATABASE_CONNECTION_LIMIT
+        value: "5"
+      # Run idempotent `prisma migrate deploy` on initial deploy; set to "false" afterward for faster cold starts
+      - key: RUN_MIGRATIONS_ON_START
+        value: "true"
       # Google Gemini API key (server-side only; never exposed to Vercel frontend)
       - key: GEMINI_API_KEY
         sync: false
@@ -42,10 +63,10 @@ services:
       # Exact Vercel frontend HTTPS origin (no trailing slash), e.g. https://fintrack.vercel.app
       - key: APP_URL
         sync: false
-      # Comma-separated allowed frontend origins for cross-origin cookie auth, e.g. https://fintrack.vercel.app
+      # Comma-separated allowed frontend origins for credentialed CORS & CSRF, e.g. https://fintrack.vercel.app
       - key: CORS_ALLOWED_ORIGINS
         sync: false
-      # Cloudflare R2 S3-compatible private document storage
+      # Cloudflare R2 S3-compatible private document storage (public access disabled)
       - key: DOCUMENT_STORAGE_DRIVER
         value: r2
       - key: DOCUMENT_S3_BUCKET
@@ -63,15 +84,15 @@ services:
         value: documents
       - key: DOCUMENT_SIGNED_URL_TTL_SECONDS
         value: "300"
-      # Python FastAPI Analytics Service URL (set to https://<fintrack-ai-analytics-domain>.onrender.com,
-      # or on paid Render plans you may use internal host:port)
+      # Python FastAPI Analytics Service URL (set to https://<fintrack-ai-analytics-domain>.onrender.com)
       - key: AI_ANALYTICS_SERVICE_URL
         sync: false
       # Shared internal secret (must match AI_ANALYTICS_SERVICE_KEY on fintrack-ai-analytics)
       - key: AI_ANALYTICS_SERVICE_KEY
         sync: false
+      # Allow bounded retry / wake window for Render Free FastAPI cold starts
       - key: AI_ANALYTICS_TIMEOUT_MS
-        value: "8000"
+        value: "15000"
 
   - type: web
     name: fintrack-ai-analytics

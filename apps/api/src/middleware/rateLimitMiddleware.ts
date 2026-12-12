@@ -13,6 +13,7 @@ export interface RateLimitOptions {
   message?: string;
 }
 
+const MAX_BUCKETS_PER_STORE = 5000;
 const stores = new Map<string, Map<string, RateLimitBucket>>();
 
 function getStore(name: string): Map<string, RateLimitBucket> {
@@ -22,6 +23,18 @@ function getStore(name: string): Map<string, RateLimitBucket> {
     stores.set(name, store);
   }
   return store;
+}
+
+function pruneExpiredBuckets(store: Map<string, RateLimitBucket>, windowStart: number): void {
+  if (store.size < MAX_BUCKETS_PER_STORE) return;
+  for (const [k, bucket] of store.entries()) {
+    const active = bucket.timestamps.filter((ts) => ts > windowStart);
+    if (active.length === 0) {
+      store.delete(k);
+    } else {
+      bucket.timestamps = active;
+    }
+  }
 }
 
 /**
@@ -42,6 +55,7 @@ export function getClientIp(req: Request): string {
 
 /**
  * Sliding-window rate limiter middleware emitting standard rate-limit headers and 429 responses.
+ * Bounded in-memory pruning prevents unbounded heap growth on Render Free (512 MB RAM).
  */
 export function createRateLimiter(options: RateLimitOptions) {
   const store = getStore(options.name);
@@ -49,6 +63,8 @@ export function createRateLimiter(options: RateLimitOptions) {
   return (req: Request, res: Response, next: NextFunction): void => {
     const now = Date.now();
     const windowStart = now - options.windowMs;
+    pruneExpiredBuckets(store, windowStart);
+
     const key = options.keyGenerator ? options.keyGenerator(req) : getClientIp(req);
 
     const bucket = store.get(key) ?? { timestamps: [] };
@@ -118,3 +134,10 @@ export const aiRateLimiter = createRateLimiter({
   message: 'Too many AI Finance requests in a short period. Please pause a moment and try again.',
 });
 
+export const documentUploadRateLimiter = createRateLimiter({
+  name: 'document-upload',
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  maxRequests: 25,
+  keyGenerator: (req) => `${getClientIp(req)}:${req.authUser?.id.toString() ?? 'workspace'}`,
+  message: 'Too many document uploads in a short period. Please wait before uploading more files.',
+});

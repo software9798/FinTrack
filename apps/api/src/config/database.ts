@@ -1,5 +1,5 @@
 import { PrismaClient } from '@prisma/client';
-import { loadServerEnv } from './env';
+import { loadServerEnv, type MysqlProviderHint } from './env';
 import { ServiceUnavailableError } from '../utils/appError';
 
 const globalForPrisma = globalThis as unknown as {
@@ -16,9 +16,57 @@ export function setPrismaClientForTesting(client: PrismaClient | null): void {
   globalForPrisma.__fintrackTestPrisma = client;
 }
 
+const TRANSIENT_DB_ERROR_CODES = new Set(['P1001', 'P1002', 'P1008', 'P1017', 'P2024']);
+
+function isTransientDatabaseError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = (err as { code?: string }).code;
+  if (code && TRANSIENT_DB_ERROR_CODES.has(code)) return true;
+  const msg = String((err as { message?: string }).message ?? '').toLowerCase();
+  return (
+    msg.includes('econnreset') ||
+    msg.includes('etimedout') ||
+    msg.includes('econnrefused') ||
+    msg.includes("can't reach database server") ||
+    msg.includes('server has closed the connection') ||
+    msg.includes('connection pool')
+  );
+}
+
+async function sleep(ms: number): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 /**
- * Lazily returns a singleton PrismaClient connected to MySQL (fintrack_db).
- * Throws a structured 503 ServiceUnavailableError if DATABASE_URL is missing or not a valid mysql:// URL.
+ * Runs a read/connect operation with bounded exponential backoff retries for transient
+ * network blips during Render cold starts or Oracle Cloud NLB handshakes.
+ */
+export async function withDatabaseRetry<T>(
+  operation: () => Promise<T>,
+  options: { maxAttempts?: number; baseDelayMs?: number } = {}
+): Promise<T> {
+  const maxAttempts = Math.max(1, Math.min(5, options.maxAttempts ?? 3));
+  const baseDelayMs = Math.max(50, Math.min(2000, options.baseDelayMs ?? 250));
+  let lastError: unknown;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      return await operation();
+    } catch (err) {
+      lastError = err;
+      if (attempt === maxAttempts || !isTransientDatabaseError(err)) {
+        throw err;
+      }
+      await sleep(baseDelayMs * Math.pow(2, attempt - 1));
+    }
+  }
+
+  throw lastError;
+}
+
+/**
+ * Lazily returns a singleton PrismaClient connected to MySQL (Oracle HeatWave / MySQL 8.x).
+ * Throws a structured 503 ServiceUnavailableError if DATABASE_URL is missing or invalid.
  */
 export function getPrismaClient(): PrismaClient {
   if (globalForPrisma.__fintrackTestPrisma) {
@@ -54,20 +102,31 @@ export interface DatabaseHealthStatus {
   connected: boolean;
   databaseName: string;
   provider: 'mysql';
+  providerHint: MysqlProviderHint;
   tlsEnabled: boolean;
   caConfigured: boolean;
   message: string;
 }
 
-export async function checkDatabaseHealth(): Promise<DatabaseHealthStatus> {
-  const { databaseUrl, databaseInvalidReason, databaseTlsEnabled, databaseCaConfigured } =
-    loadServerEnv();
+export async function checkDatabaseHealth(options?: {
+  retries?: number;
+}): Promise<DatabaseHealthStatus> {
+  const {
+    databaseUrl,
+    databaseInvalidReason,
+    databaseTlsEnabled,
+    databaseCaConfigured,
+    databaseName,
+    databaseProviderHint,
+  } = loadServerEnv();
+
   if (!databaseUrl) {
     return {
       configured: false,
       connected: false,
-      databaseName: 'fintrack_db',
+      databaseName,
       provider: 'mysql',
+      providerHint: databaseProviderHint,
       tlsEnabled: false,
       caConfigured: false,
       message:
@@ -78,25 +137,30 @@ export async function checkDatabaseHealth(): Promise<DatabaseHealthStatus> {
 
   try {
     const prisma = getPrismaClient();
-    await prisma.$queryRaw`SELECT 1`;
+    await withDatabaseRetry(() => prisma.$queryRaw`SELECT 1`, {
+      maxAttempts: options?.retries ?? 2,
+      baseDelayMs: 250,
+    });
     return {
       configured: true,
       connected: true,
-      databaseName: 'fintrack_db',
+      databaseName,
       provider: 'mysql',
+      providerHint: databaseProviderHint,
       tlsEnabled: databaseTlsEnabled,
       caConfigured: databaseCaConfigured,
-      message: 'Connected to MySQL fintrack_db via Prisma ORM.',
+      message: `Connected to MySQL (${databaseName}) via Prisma ORM.`,
     };
   } catch {
     return {
       configured: true,
       connected: false,
-      databaseName: 'fintrack_db',
+      databaseName,
       provider: 'mysql',
+      providerHint: databaseProviderHint,
       tlsEnabled: databaseTlsEnabled,
       caConfigured: databaseCaConfigured,
-      message: 'DATABASE_URL is set, but MySQL server is unreachable or migrations are pending.',
+      message: 'DATABASE_URL is set, but MySQL server is unreachable or TLS/migrations require attention.',
     };
   }
 }

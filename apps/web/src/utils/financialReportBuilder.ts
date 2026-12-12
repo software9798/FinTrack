@@ -31,6 +31,7 @@ import {
   roundBizMoney,
 } from './businessCalculations';
 import { computeNetWorthSummary, formatINR, roundMoney } from './financeCalculations';
+import { resolveApiUrl } from '../services/apiBaseUrl';
 
 export type {
   BusinessReportType,
@@ -2599,7 +2600,7 @@ export function downloadReportPdf(doc: FinTrackReportDocument): string {
  */
 export async function downloadReportExcel(doc: FinTrackReportDocument): Promise<string> {
   const filename = `${sanitizeSlug(`fintrack-${doc.scope}-${doc.reportType}-${doc.workspaceName}-${doc.toDate}`)}.xlsx`;
-  const response = await fetch('/api/v1/reports/render-export', {
+  const response = await fetch(resolveApiUrl('/api/v1/reports/render-export'), {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
