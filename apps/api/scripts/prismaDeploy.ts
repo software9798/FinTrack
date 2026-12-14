@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { loadServerEnv } from '../src/config/env';
+import { classifyPrismaMigrateFailure } from './prismaDeployClassifier';
 
 /**
  * Runs idempotent `prisma migrate deploy` using FinTrack's strict-TLS-normalized MySQL DATABASE_URL.
@@ -8,8 +9,12 @@ import { loadServerEnv } from '../src/config/env';
  * - Safe for Render Free (which does not support paid preDeployCommand):
  *   set `RUN_MIGRATIONS_ON_START=false` after initial schema deployment to avoid running Prisma CLI
  *   checks on every 15-minute cold start while keeping `npm run db:deploy && npm run start:api` intact.
- * - Retries transient network errors with bounded exponential backoff (up to 3 attempts).
- * - Never executes destructive commands and never logs database passwords or connection strings.
+ * - Retries ONLY transient database connectivity errors (e.g. P1001, P1002, ECONNREFUSED) with
+ *   bounded backoff.
+ * - Fails IMMEDIATELY on permanent migration, schema, constraint, or auth errors (e.g. P3018, P3009,
+ *   MySQL 1826/1060/1061/1091, P1000) to avoid masking failures or compounding failed migration state.
+ * - Never runs `prisma migrate resolve`, `prisma migrate reset`, or destructive SQL, and never logs
+ *   database passwords or connection strings.
  */
 function sleepSync(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -54,7 +59,8 @@ function main(): void {
       prismaBin,
       ['prisma', 'migrate', 'deploy', '--schema=apps/api/prisma/schema.prisma'],
       {
-        stdio: 'inherit',
+        stdio: 'pipe',
+        encoding: 'utf8',
         env: {
           ...process.env,
           DATABASE_URL: env.databaseUrl,
@@ -62,24 +68,56 @@ function main(): void {
       }
     );
 
+    const stdout = result.stdout || '';
+    const stderr = result.stderr || '';
+
+    if (stdout) {
+      process.stdout.write(stdout);
+    }
+    if (stderr) {
+      process.stderr.write(stderr);
+    }
+
     if (result.error) {
       console.error(
-        `[FinTrack db:deploy] Attempt ${attempt}/${maxAttempts} failed to spawn Prisma CLI:`,
-        result.error.message
+        `[FinTrack db:deploy] Attempt ${attempt}/${maxAttempts} failed to spawn Prisma CLI: ${result.error.message}`
       );
-    } else if (result.status === 0) {
+      process.exit(1);
+    }
+
+    if (result.status === 0) {
       console.log('[FinTrack db:deploy] Prisma MySQL migrations are up to date.');
       process.exit(0);
-    } else {
-      console.error(
-        `[FinTrack db:deploy] Attempt ${attempt}/${maxAttempts} exited with status ${result.status ?? 1}.`
-      );
     }
+
+    const exitCode = result.status ?? 1;
+    const classification = classifyPrismaMigrateFailure(`${stdout}\n${stderr}`);
+
+    if (!classification.retryable) {
+      console.error(
+        `[FinTrack db:deploy] Non-retryable ${classification.category} migration failure${
+          classification.matchedCode ? ` (${classification.matchedCode})` : ''
+        } on attempt ${attempt}/${maxAttempts}: ${classification.reason}`
+      );
+      console.error(`[FinTrack db:deploy] Guidance: ${classification.operatorGuidance}`);
+      process.exit(exitCode);
+    }
+
+    console.error(
+      `[FinTrack db:deploy] Transient database connectivity error${
+        classification.matchedCode ? ` (${classification.matchedCode})` : ''
+      } on attempt ${attempt}/${maxAttempts}: ${classification.reason}`
+    );
 
     if (attempt < maxAttempts) {
       const delayMs = 2000 * attempt;
-      console.log(`[FinTrack db:deploy] Retrying in ${delayMs}ms...`);
+      console.log(`[FinTrack db:deploy] Retrying transient connectivity error in ${delayMs}ms...`);
       sleepSync(delayMs);
+    } else {
+      console.error(
+        `[FinTrack db:deploy] Exhausted ${maxAttempts} connectivity attempts. Aborting.`
+      );
+      process.exit(exitCode);
     }
   }
 

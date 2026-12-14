@@ -14,7 +14,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test:unit": "tsx --test apps/api/src/config/env.test.ts apps/api/src/services/aiAnalyticsBridge.test.ts apps/api/src/services/documentSecurity.test.ts apps/api/src/services/privateDocumentStorage.test.ts apps/api/src/services/systemSecurityService.test.ts apps/api/src/utils/ledgerMath.test.ts apps/api/src/utils/rbac.test.ts apps/api/src/utils/reportExportEngine.test.ts apps/api/src/validators/apiValidators.test.ts apps/api/src/validators/financeSchemas.test.ts apps/web/src/utils/businessCalculations.test.ts apps/web/src/utils/financeCalculations.test.ts apps/web/src/utils/financialReportBuilder.test.ts apps/api/src/tests/auditSecurityAndFinance.test.ts",
+    "test:unit": "tsx --test apps/api/scripts/prismaMigrations.test.ts apps/api/src/config/env.test.ts apps/api/src/services/aiAnalyticsBridge.test.ts apps/api/src/services/documentSecurity.test.ts apps/api/src/services/privateDocumentStorage.test.ts apps/api/src/services/systemSecurityService.test.ts apps/api/src/utils/ledgerMath.test.ts apps/api/src/utils/rbac.test.ts apps/api/src/utils/reportExportEngine.test.ts apps/api/src/validators/apiValidators.test.ts apps/api/src/validators/financeSchemas.test.ts apps/web/src/utils/businessCalculations.test.ts apps/web/src/utils/financeCalculations.test.ts apps/web/src/utils/financialReportBuilder.test.ts apps/api/src/tests/auditSecurityAndFinance.test.ts",
     "test:integration": "tsx --test apps/api/src/tests/aiIntelligence.integration.test.ts apps/api/src/tests/authWorkspaceIsolation.integration.test.ts apps/api/src/tests/businessFinance.integration.test.ts apps/api/src/tests/documents.integration.test.ts apps/api/src/tests/personalFinance.integration.test.ts apps/api/src/tests/reportsAnalytics.integration.test.ts apps/api/src/tests/systemModules.integration.test.ts",
     "test": "npm run test:unit && npm run test:integration",
     "postinstall": "prisma generate --schema=apps/api/prisma/schema.prisma",
@@ -66,5 +66,13 @@
     "esbuild": "^0.28.0",
     "tailwindcss": "^4.3.3",
     "typescript": "^7.0.2"
+  },
+  "overrides": {
+    "cross-spawn": "^7.1.2",
+    "deepmerge-ts": "^8.0.2",
+    "effect": "^3.22.6",
+    "unzipper": "^0.12.5",
+    "uuid": "^11.1.1",
+    "glob": "^14.0.9"
   }
 }

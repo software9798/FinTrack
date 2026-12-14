@@ -19,10 +19,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22.14.0
           cache: npm
@@ -63,8 +63,7 @@ jobs:
       - name: Run unit, security, and integration tests
         run: npm test
 
-      - name: Read-only production dependency security summary
-        continue-on-error: true
+      - name: Production dependency security audit (high & critical)
         run: npm audit --omit=dev --audit-level=high
 
   mysql-migration-check:
@@ -87,10 +86,10 @@ jobs:
           --health-retries=15
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22.14.0
           cache: npm
@@ -98,26 +97,42 @@ jobs:
       - name: Install dependencies reproducibly
         run: npm ci
 
-      - name: Deploy all Prisma migrations against isolated MySQL 8.4
+      - name: Generate and validate Prisma client & schema
+        env:
+          DATABASE_URL: mysql://fintrack_ci:ci_user_password@127.0.0.1:3306/fintrack_ci_db
+        run: npm run db:generate && npm run db:validate
+
+      - name: Deploy all Prisma migrations against isolated MySQL 8.4 (initial run)
         env:
           DATABASE_URL: mysql://fintrack_ci:ci_user_password@127.0.0.1:3306/fintrack_ci_db
           RUN_MIGRATIONS_ON_START: "true"
         run: npm run db:deploy
 
-      - name: Verify Prisma migration status is clean & idempotent
+      - name: Re-run Prisma migrations to verify idempotency
+        env:
+          DATABASE_URL: mysql://fintrack_ci:ci_user_password@127.0.0.1:3306/fintrack_ci_db
+          RUN_MIGRATIONS_ON_START: "true"
+        run: npm run db:deploy
+
+      - name: Verify Prisma migration status is clean
         env:
           DATABASE_URL: mysql://fintrack_ci:ci_user_password@127.0.0.1:3306/fintrack_ci_db
         run: npx prisma migrate status --schema=apps/api/prisma/schema.prisma
+
+      - name: Verify migrated MySQL 8.4 schema has zero drift from schema.prisma
+        env:
+          DATABASE_URL: mysql://fintrack_ci:ci_user_password@127.0.0.1:3306/fintrack_ci_db
+        run: npx prisma migrate diff --from-url "$DATABASE_URL" --to-schema-datamodel apps/api/prisma/schema.prisma --exit-code
 
   python-ai-analytics:
     name: Python FastAPI Analytics (Syntax, Unit Tests & Docker Build)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Python 3.11
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
           cache: pip
