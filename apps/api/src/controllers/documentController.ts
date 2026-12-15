@@ -7,7 +7,7 @@ import {
   buildSafeContentDisposition,
   createSignedDocumentToken,
   DocumentSecurityError,
-  MAX_DOCUMENT_SIZE_BYTES,
+  getMaxDocumentSizeBytes,
   validateUploadedFileBuffer,
   verifySignedDocumentToken,
   type AllowedDocumentMime,
@@ -51,16 +51,17 @@ function toNumber(val: unknown): number {
   return Number(val) || 0;
 }
 
-const memoryUpload = multer({
-  storage: multer.memoryStorage(),
-  limits: {
-    fileSize: MAX_DOCUMENT_SIZE_BYTES,
-    files: 1,
-    fields: 20,
-  },
-});
-
 export function documentUploadMiddleware(req: Request, res: Response, next: NextFunction): void {
+  const maxBytes = getMaxDocumentSizeBytes();
+  const memoryUpload = multer({
+    storage: multer.memoryStorage(),
+    limits: {
+      fileSize: maxBytes,
+      files: 1,
+      fields: 20,
+    },
+  });
+
   memoryUpload.single('file')(req, res, (err: unknown) => {
     if (!err) {
       next();
@@ -68,11 +69,12 @@ export function documentUploadMiddleware(req: Request, res: Response, next: Next
     }
     if (err instanceof multer.MulterError) {
       if (err.code === 'LIMIT_FILE_SIZE') {
+        const mb = Math.round((maxBytes / (1024 * 1024)) * 10) / 10;
         next(
           new AppError(
             413,
             'FILE_TOO_LARGE',
-            `File exceeds the maximum allowed size of ${Math.round(MAX_DOCUMENT_SIZE_BYTES / (1024 * 1024))} MB.`
+            `File exceeds the maximum allowed size of ${mb} MB.`
           )
         );
         return;

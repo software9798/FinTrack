@@ -9,6 +9,7 @@ import {
   createSignedDocumentToken,
   detectMagicMimeType,
   DocumentSecurityError,
+  getMaxDocumentSizeBytes,
   MAX_DOCUMENT_SIZE_BYTES,
   normalizeSuggestedCategory,
   resolveConfinedStoragePath,
@@ -166,4 +167,24 @@ test('normalizeSuggestedCategory maps receipt categories and Content-Disposition
   assert.ok(cd.startsWith('attachment; filename="'));
   assert.equal(cd.includes('\r'), false);
   assert.equal(cd.includes('\n'), false);
+});
+
+test('getMaxDocumentSizeBytes defaults to 10 MB and honors DOCUMENT_MAX_FILE_SIZE_MB within 1..50 MB bounds', () => {
+  const prev = process.env.DOCUMENT_MAX_FILE_SIZE_MB;
+  try {
+    delete process.env.DOCUMENT_MAX_FILE_SIZE_MB;
+    assert.equal(getMaxDocumentSizeBytes(), 10 * 1024 * 1024);
+
+    process.env.DOCUMENT_MAX_FILE_SIZE_MB = '15';
+    assert.equal(getMaxDocumentSizeBytes(), 15 * 1024 * 1024);
+
+    process.env.DOCUMENT_MAX_FILE_SIZE_MB = '200';
+    assert.equal(getMaxDocumentSizeBytes(), 50 * 1024 * 1024);
+
+    process.env.DOCUMENT_MAX_FILE_SIZE_MB = 'invalid';
+    assert.equal(getMaxDocumentSizeBytes(), 10 * 1024 * 1024);
+  } finally {
+    if (prev === undefined) delete process.env.DOCUMENT_MAX_FILE_SIZE_MB;
+    else process.env.DOCUMENT_MAX_FILE_SIZE_MB = prev;
+  }
 });

@@ -3,11 +3,12 @@ import { Prisma } from '@prisma/client';
 import { ZodError } from 'zod';
 import { AppError } from '../utils/appError';
 import { sendError } from '../utils/apiResponse';
+import { DocumentSecurityError } from '../services/documentSecurity';
 import { GeminiServiceError } from '../services/geminiClient';
 
 /**
  * Global Express error handling middleware.
- * Normalizes AppError, GeminiServiceError, Zod validation errors, and Prisma MySQL errors into safe JSON payloads.
+ * Normalizes AppError, DocumentSecurityError, GeminiServiceError, Zod validation errors, and Prisma MySQL errors into safe JSON payloads.
  */
 export function errorHandler(
   err: unknown,
@@ -19,6 +20,11 @@ export function errorHandler(
 
   if (err instanceof AppError) {
     sendError(res, err.statusCode, err.code, err.message, err.details);
+    return;
+  }
+
+  if (err instanceof DocumentSecurityError) {
+    sendError(res, err.statusCode, err.code, err.message);
     return;
   }
 

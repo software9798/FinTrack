@@ -1,6 +1,6 @@
-# FinTrack v2.4.0 — Final Zero-Cost Cloud Deployment Guide (TiDB Cloud Starter)
+# FinTrack v2.4.0 — Final Zero-Cost Cloud Deployment Guide (TiDB Cloud Starter + Supabase Storage)
 
-This guide walks step-by-step through deploying **FinTrack v2.4.0** end-to-end on **$0/month free-tier cloud infrastructure** using **TiDB Cloud Starter** (MySQL 8.0-compatible), **Render Free**, **Vercel Hobby**, **Cloudflare R2**, and **Google Gemini API** — with free platform-provided HTTPS domains and zero mandatory paid networking gateways.
+This guide walks step-by-step through deploying **FinTrack v2.4.0** end-to-end on **$0/month free-tier cloud infrastructure** with **zero mandatory credit card registration** using **TiDB Cloud Starter** (MySQL 8.0-compatible), **Supabase Storage Free Plan** (object storage only), **Render Free**, **Vercel Hobby**, and **Google Gemini API**.
 
 ---
 
@@ -10,16 +10,16 @@ This guide walks step-by-step through deploying **FinTrack v2.4.0** end-to-end o
 |---|---|---|---|
 | **Source & CI/CD** | GitHub + GitHub Actions | Free (public/private within free minutes) | Automated lint, build, `npm audit`, unit/integration tests, isolated MySQL 8.4 + TiDB migration checks, Python pytest, Docker build |
 | **Frontend SPA** | Vercel | Hobby (Personal / non-commercial use only) | React + Vite + TypeScript served from `dist/` via `vercel.json` |
-| **REST API Backend** | Render | Free Web Service (Node.js 22) | Express + Prisma MySQL + Argon2id + Gemini SDK + R2 S3 SDK (`/api/v1/health`, `/api/v1/ready`) |
+| **REST API Backend** | Render | Free Web Service (Node.js 22) | Express + Prisma MySQL + Argon2id + Gemini SDK + AWS S3 SDK (`/api/v1/health`, `/api/v1/ready`) |
 | **AI Analytics Service** | Render | Free Docker Web Service (Python 3.11) | FastAPI + Pandas + NumPy + Scikit-learn (`/health`, shared `X-FinTrack-Service-Key`) |
 | **Primary Database** | TiDB Cloud | **TiDB Cloud Starter** (MySQL 8.0-compatible) | 5 GiB row storage + 5 GiB columnar storage + 50M Request Units/month free; direct public TLS endpoint on port `4000` (ISRG Root X1 CA, no NLB or bastion needed) |
-| **Private File Storage** | Cloudflare R2 | Free Tier (10 GB/mo, 1M Class A, 10M Class B, $0 egress) | Private bucket only; requires payment method on file for KYC/overages |
+| **Private File Storage** | Supabase Storage | **Free Plan** (1 GB storage, 5 GB egress, no credit card) | Private bucket `fintrack-documents` via S3-compatible API (`forcePathStyle: true`); used exclusively for document/receipt storage |
 | **AI Assistant & OCR** | Google Gemini API | Free Tier (`gemini-4-hydrogen`) | Server-side only; core finance app keeps working if quota is reached |
 
 > **Important Honesty & Policy Notices Before Starting:**
 > 1. **Vercel Hobby** is strictly for personal / non-commercial deployments. Commercial use requires Vercel Pro.
 > 2. **TiDB Cloud Starter** includes 5 GiB row storage and 50M RUs/month at $0 with no credit card required by default (enforces a hard free spending limit of $0 unless you explicitly add billing). Idle clusters may auto-pause and take a few seconds to wake on first connection—FinTrack's `withDatabaseRetry` and `prismaDeploy.ts` retry transient wake-up interruptions automatically.
-> 3. **Cloudflare R2** is $0/month within 10 GB storage, 1M Class A ops, and 10M Class B ops, **but requires adding a credit card** to activate R2 and has no hard auto-cutoff if you exceed the free quota. Configure Cloudflare billing alerts immediately.
+> 3. **Supabase Storage Free Plan** requires **no payment card**, includes **1 GB file storage** and **5 GB egress** at $0 with no automatic overage billing, and is used **exclusively for private object storage** (all relational data stays in TiDB Cloud Starter). Note that free Supabase projects pause after **7 consecutive days of inactivity** and can be resumed in one click from the Supabase dashboard.
 > 4. **Render Free** grants **750 shared free instance hours/month per workspace** across *both* `fintrack-api` and `fintrack-ai-analytics`, with **512 MB RAM**, **0.1 CPU**, and **15-minute inactivity spin-down** (30–60s cold-start wake). Running two busy services continuously can exceed 750 combined hours; do not use synthetic keep-alive pingers.
 > 5. **Strict TLS Enforcement:** FinTrack always enforces `sslaccept=strict` with trusted CA verification (`DATABASE_SSL_REJECT_UNAUTHORIZED=true`) and explicitly refuses `sslaccept=accept_invalid_certs`, `ssl-mode=DISABLED`, or `DATABASE_SSL_REJECT_UNAUTHORIZED=false`.
 > 6. **Gemini API Free Tier Privacy:** Under Google's Free Tier terms (outside EEA/UK/CH), prompts and receipts sent to the Free Tier may be used by Google to improve products and reviewed by humans. Do not send highly confidential production financial records to the Free Tier without linking a paid Gemini API billing project.
@@ -109,24 +109,29 @@ DATABASE_URL="mysql://<USER_PREFIX>.fintrack_app:<URL_ENCODED_PASSWORD>@gateway0
 
 ---
 
-## Step 5: Create a Private Cloudflare R2 Bucket & Scoped API Credentials
+## Step 5: Create a Private Supabase Storage Bucket & S3 Access Keys
 
-1. Sign in to [https://dash.cloudflare.com](https://dash.cloudflare.com) → **R2 Object Storage**.
-2. Activate R2 (Cloudflare requires a payment method on file for KYC/overages; usage within 10 GB/mo, 1M Class A ops, and 10M Class B ops costs **$0**).
-3. Go to **Manage Account → Notifications → Add → Billing** and set a usage alert before exceeding the free tier.
-4. Click **Create bucket**:
-   - Name: `fintrack-private-docs`
-   - Location: Automatic (closest to Render region)
-   - Storage class: **Standard** (only Standard is included in the free tier; do NOT choose Infrequent Access).
-5. In Bucket **Settings**:
-   - Confirm **R2.dev subdomain** is **Disabled**.
-   - Confirm **Custom Domains** are **None** (bucket stays 100% private; FinTrack streams downloads via short-lived HMAC-SHA256 signed API links).
-6. Note your S3 API endpoint: `https://<CLOUDFLARE_ACCOUNT_ID>.r2.cloudflarestorage.com`.
-7. In **R2 → Manage R2 API Tokens → Create API token**:
-   - Token name: `fintrack-api-r2`
-   - Permissions: **Object Read & Write**
-   - Specify bucket(s): **Apply to specific buckets only → `fintrack-private-docs`**
-   - Save `Access Key ID` (`DOCUMENT_S3_ACCESS_KEY_ID`) and `Secret Access Key` (`DOCUMENT_S3_SECRET_ACCESS_KEY`).
+> Supabase is used **exclusively for private object/document storage** via its S3-compatible protocol. FinTrack's relational database remains TiDB Cloud Starter.
+
+1. Sign in to [https://supabase.com/dashboard](https://supabase.com/dashboard) (no payment card required on the Free Plan).
+2. Click **New project**:
+   - **Project name:** `fintrack-storage`
+   - **Region:** **Southeast Asia (Singapore) — `ap-southeast-1`** (or the region closest to your Render deployment)
+   - **Plan:** **Free** ($0/month)
+3. Once provisioned, open **Storage → New bucket**:
+   - **Bucket name:** `fintrack-documents`
+   - **Public bucket:** Leave **OFF (Private)** — FinTrack streams all receipts, invoices, and attachments strictly through authenticated workspace checks and short-lived (`300s`) HMAC-SHA256 signed API links.
+   - **Restrict file size (optional):** `10 MB` (matches `DOCUMENT_MAX_FILE_SIZE_MB=10`).
+   - **Allowed MIME types (optional):** `image/jpeg, image/png, image/webp, application/pdf`.
+4. Open **Project Settings → Storage** (scroll to **S3 Connection / S3 Access Keys**):
+   - Copy the **S3 Endpoint**: `https://<SUPABASE_PROJECT_REF>.storage.supabase.co/storage/v1/s3` → set as `DOCUMENT_S3_ENDPOINT`.
+   - Copy the **Region**: `ap-southeast-1` (must match your exact Supabase project region; do **not** use `auto`) → set as `DOCUMENT_S3_REGION`.
+   - Click **New access key**, name it `fintrack-api-storage`, and save:
+     - **Access Key ID** → `DOCUMENT_S3_ACCESS_KEY_ID`
+     - **Secret Access Key** → `DOCUMENT_S3_SECRET_ACCESS_KEY`
+   - Keep `DOCUMENT_STORAGE_DRIVER=supabase`, `DOCUMENT_S3_BUCKET=fintrack-documents`, `DOCUMENT_S3_PREFIX=documents`, `DOCUMENT_S3_FORCE_PATH_STYLE=true`, `DOCUMENT_MAX_FILE_SIZE_MB=10`, and `DOCUMENT_SIGNED_URL_TTL_SECONDS=300` on Render `fintrack-api` **only** (never place S3 keys in Vercel/frontend).
+
+*(Optional backward compatibility: FinTrack still supports Cloudflare R2 via `DOCUMENT_STORAGE_DRIVER=r2` + `DOCUMENT_S3_REGION=auto`, and local development storage via `DOCUMENT_STORAGE_DRIVER=local`.)*
 
 ---
 
@@ -151,7 +156,7 @@ DATABASE_URL="mysql://<USER_PREFIX>.fintrack_app:<URL_ENCODED_PASSWORD>@gateway0
 4. Enter the secret values prompted during Blueprint creation:
    - `DATABASE_URL` (your TiDB Cloud Starter URI from Step 4)
    - `GEMINI_API_KEY`
-   - `DOCUMENT_S3_BUCKET`, `DOCUMENT_S3_ENDPOINT`, `DOCUMENT_S3_ACCESS_KEY_ID`, `DOCUMENT_S3_SECRET_ACCESS_KEY`
+   - `DOCUMENT_S3_ENDPOINT`, `DOCUMENT_S3_ACCESS_KEY_ID`, `DOCUMENT_S3_SECRET_ACCESS_KEY` (and confirm `DOCUMENT_S3_BUCKET=fintrack-documents` and `DOCUMENT_S3_REGION=ap-southeast-1` match your Supabase project)
    - `AI_ANALYTICS_SERVICE_KEY` (set the **exact same value** on both `fintrack-api` and `fintrack-ai-analytics`)
    - Leave `APP_URL` and `CORS_ALLOWED_ORIGINS` temporarily as `https://placeholder.vercel.app` until Step 9.
    - Leave `AI_ANALYTICS_SERVICE_URL` blank or placeholder until `fintrack-ai-analytics` finishes its first deploy.
@@ -185,7 +190,7 @@ DATABASE_URL="mysql://<USER_PREFIX>.fintrack_app:<URL_ENCODED_PASSWORD>@gateway0
        "service": "fintrack-api",
        "ready": true,
        "database": { "configured": true, "connected": true, "providerHint": "tidb-cloud", "tlsEnabled": true, "caConfigured": true },
-       "storage": { "driver": "r2", "configured": true }
+       "storage": { "driver": "supabase", "configured": true, "region": "ap-southeast-1", "forcePathStyle": true }
      }
    }
    ```
@@ -224,7 +229,7 @@ Test every module on your live Vercel URL:
 2. Add a Personal account, income, expense, internal transfer, budget, savings goal, and upcoming bill; confirm Dashboard charts and Net Worth reconcile.
 3. Switch to Business workspace (or create a company), add a customer, vendor, product, invoice, payment, and vendor bill; verify strict isolation from Personal data.
 4. Open **Financial Reports** and export PDF, CSV, and ExcelJS `.xlsx`.
-5. Open **Receipts & Documents**, upload a receipt image/PDF, confirm it uploads to Cloudflare R2, runs Gemini OCR extraction, and downloads via signed URL.
+5. Open **Receipts & Documents**, upload a receipt image/PDF, confirm it uploads to Supabase Storage (`fintrack-documents/documents/...`), runs Gemini OCR extraction, and downloads via a temporary `300s` signed URL.
 6. Open **AI Finance Assistant**, **Cash Flow Forecast**, and **Anomaly Detection**; verify live FastAPI/Gemini responses.
 7. Verify **Logout** revokes the session cookie and blocks further authenticated requests.
 
@@ -243,7 +248,7 @@ Test every module on your live Vercel URL:
      | gzip -9 \
      | openssl enc -aes-256-cbc -pbkdf2 -salt -out fintrack-backup-$(date +%F).sql.gz.enc
    ```
-   Store encrypted `.enc` archives in a separate private R2 prefix or offline encrypted storage (never in Git).
+   Store encrypted `.enc` archives in offline encrypted storage or a separate private backup bucket (never in Git).
 3. **Restore from Encrypted Backup (into a clean target DB):**
    ```bash
    openssl enc -d -aes-256-cbc -pbkdf2 -in fintrack-backup-YYYY-MM-DD.sql.gz.enc \
@@ -261,4 +266,5 @@ Test every module on your live Vercel URL:
 | `403 CSRF_VALIDATION_FAILED` or CORS error | `APP_URL` / `CORS_ALLOWED_ORIGINS` has trailing slash or wrong Vercel URL | Set exact `https://<app>.vercel.app` (no trailing slash) on Render `fintrack-api` |
 | First request takes 30–60s | Render Free 15-min inactivity spin-down (or TiDB Starter wake) | Expected on Free tier; set `RUN_MIGRATIONS_ON_START=false` after initial migration to speed up wakeups |
 | `429 GEMINI_QUOTA_EXCEEDED` | Gemini API free-tier RPM/RPD limit hit | Wait and retry; core FinTrack accounting/reporting continues normally |
-| `503 STORAGE_NOT_CONFIGURED` | Missing R2 env vars | Verify `DOCUMENT_STORAGE_DRIVER=r2`, `DOCUMENT_S3_BUCKET`, `DOCUMENT_S3_ENDPOINT`, `DOCUMENT_S3_ACCESS_KEY_ID`, `DOCUMENT_S3_SECRET_ACCESS_KEY` |
+| `503 STORAGE_NOT_CONFIGURED` / `503 STORAGE_AUTH_ERROR` | Missing or invalid Supabase S3 env vars | Verify `DOCUMENT_STORAGE_DRIVER=supabase`, `DOCUMENT_S3_BUCKET=fintrack-documents`, `DOCUMENT_S3_REGION=ap-southeast-1` (exact project region, not `auto`), `DOCUMENT_S3_ENDPOINT=https://<ref>.storage.supabase.co/storage/v1/s3`, `DOCUMENT_S3_FORCE_PATH_STYLE=true`, and valid S3 access keys |
+| `503 EPHEMERAL_STORAGE_FORBIDDEN` | `DOCUMENT_STORAGE_DRIVER=local` set in production | Switch to `DOCUMENT_STORAGE_DRIVER=supabase` (Render's local disk is ephemeral and loses files on redeploy/restart) |

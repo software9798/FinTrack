@@ -1,8 +1,21 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
 
-export const MAX_DOCUMENT_SIZE_BYTES = 10 * 1024 * 1024; // 10 MB
+export const MAX_DOCUMENT_SIZE_BYTES = 10 * 1024 * 1024; // 10 MB default
 export const DEFAULT_SIGNED_URL_TTL_SECONDS = 300; // 5 minutes
+
+export function getMaxDocumentSizeBytes(): number {
+  const rawMb = process.env.DOCUMENT_MAX_FILE_SIZE_MB?.trim();
+  if (!rawMb) {
+    return MAX_DOCUMENT_SIZE_BYTES;
+  }
+  const parsedMb = Number(rawMb);
+  if (!Number.isFinite(parsedMb) || parsedMb <= 0) {
+    return MAX_DOCUMENT_SIZE_BYTES;
+  }
+  const clampedMb = Math.max(1, Math.min(50, parsedMb));
+  return Math.round(clampedMb * 1024 * 1024);
+}
 
 export const ALLOWED_DOCUMENT_MIMES = [
   'image/jpeg',
@@ -151,7 +164,7 @@ export function validateUploadedFileBuffer(params: {
   declaredMime?: string;
   maxSizeBytes?: number;
 }): ValidatedFileMetadata {
-  const maxSize = params.maxSizeBytes ?? MAX_DOCUMENT_SIZE_BYTES;
+  const maxSize = params.maxSizeBytes ?? getMaxDocumentSizeBytes();
 
   if (!Buffer.isBuffer(params.buffer) || params.buffer.length === 0) {
     throw new DocumentSecurityError(

@@ -1,5 +1,5 @@
 # Render Blueprint for FinTrack v2.4.0 Zero-Cost Cloud Deployment
-# - fintrack-api: Node.js + Express REST API + Prisma (TiDB Cloud Starter + Cloudflare R2 + Gemini)
+# - fintrack-api: Node.js + Express REST API + Prisma (TiDB Cloud Starter + Supabase Storage + Gemini)
 # - fintrack-ai-analytics: Python FastAPI + Pandas + NumPy + Scikit-learn microservice (Docker)
 #
 # Notes:
@@ -7,7 +7,7 @@
 # - Primary database is TiDB Cloud Starter (MySQL 8.0-compatible, port 4000, mandatory strict TLS).
 #   Render Linux automatically verifies TiDB Cloud's ISRG Root X1 certificate via /etc/ssl/certs/ca-certificates.crt
 #   (custom CA override remains optionally supported via DATABASE_SSL_CA_CERT or DATABASE_SSL_CA_PATH).
-# - Private receipts/documents are stored in Cloudflare R2 (DOCUMENT_STORAGE_DRIVER=r2).
+# - Private receipts/documents are stored in Supabase Storage Free Plan via S3 API (DOCUMENT_STORAGE_DRIVER=supabase).
 # - Render Free provides 750 shared free instance hours/month per workspace (512 MB RAM, 15-min inactivity spin-down).
 # - Render Free does not support paid preDeployCommand; after the initial schema migration succeeds,
 #   set RUN_MIGRATIONS_ON_START=false on fintrack-api for faster cold starts (flip back to true only when deploying new migrations).
@@ -63,22 +63,30 @@ services:
       # Comma-separated allowed frontend origins for credentialed CORS & CSRF, e.g. https://fintrack.vercel.app
       - key: CORS_ALLOWED_ORIGINS
         sync: false
-      # Cloudflare R2 S3-compatible private document storage (public access disabled)
+      # Supabase Storage Free Plan S3-compatible private document storage (private bucket, no card required)
+      # Backward compatibility: "r2" (Cloudflare R2) and "s3" remain supported via the same env variables.
       - key: DOCUMENT_STORAGE_DRIVER
-        value: r2
+        value: supabase
+      # Recommended private bucket name: fintrack-documents (keep Public bucket toggle OFF)
       - key: DOCUMENT_S3_BUCKET
-        sync: false
+        value: fintrack-documents
+      # Supabase project region (e.g. ap-southeast-1 for Singapore)
       - key: DOCUMENT_S3_REGION
-        value: auto
-      # Example: https://<CLOUDFLARE_ACCOUNT_ID>.r2.cloudflarestorage.com
+        value: ap-southeast-1
+      # Example: https://<SUPABASE_PROJECT_REF>.storage.supabase.co/storage/v1/s3
       - key: DOCUMENT_S3_ENDPOINT
         sync: false
+      # Path-style addressing is required for Supabase Storage S3 compatibility
+      - key: DOCUMENT_S3_FORCE_PATH_STYLE
+        value: "true"
       - key: DOCUMENT_S3_ACCESS_KEY_ID
         sync: false
       - key: DOCUMENT_S3_SECRET_ACCESS_KEY
         sync: false
       - key: DOCUMENT_S3_PREFIX
         value: documents
+      - key: DOCUMENT_MAX_FILE_SIZE_MB
+        value: "10"
       - key: DOCUMENT_SIGNED_URL_TTL_SECONDS
         value: "300"
       # Python FastAPI Analytics Service URL (set to https://<fintrack-ai-analytics-domain>.onrender.com)
