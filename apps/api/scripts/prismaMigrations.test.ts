@@ -651,8 +651,23 @@ test('GitHub Actions TiDB CI workflow runs real pinned TiDB + TiKV + PD (--store
   assert.doesNotMatch(tidbJob, /--store=mocktikv/);
   assert.doesNotMatch(tidbJob, /pingcap\/tidb:latest/);
 
-  // Must NOT disable clustered indexes or bypass/suppress failures
+  // Must pass --ulimit nofile=1048576:1048576 to TiKV docker run BEFORE the image name,
+  // check runner nr_open limits, and verify effective soft/hard nofile limits inside TiKV
+  const tikvRunMatch = tidbJob.match(/docker run -d[\s\S]*?--name "\$TIKV_CONTAINER"[\s\S]*?"\$TIKV_IMAGE"/);
+  assert.ok(tikvRunMatch, 'Expected TiKV docker run invocation before "$TIKV_IMAGE"');
+  assert.match(
+    tikvRunMatch[0],
+    /--ulimit nofile=1048576:1048576/,
+    'Expected --ulimit nofile=1048576:1048576 to be passed before "$TIKV_IMAGE" in TiKV docker run'
+  );
+  assert.match(tidbJob, /\/proc\/sys\/fs\/nr_open/);
+  assert.match(tidbJob, /Max open files/);
+  assert.match(tidbJob, /TIKV_SOFT_NOFILE/);
+  assert.match(tidbJob, /TIKV_HARD_NOFILE/);
+
+  // Must NOT disable clustered indexes, bypass TiKV system checks, or suppress failures
   assert.doesNotMatch(tidbJob, /tidb_enable_clustered_index\s*=\s*(?:0|OFF)/i);
+  assert.doesNotMatch(tidbJob, /skip-system-check/i);
   assert.doesNotMatch(tidbJob, /continue-on-error:\s*true/);
 
   // Must verify SELECT 1 readiness, inspect _prisma_migrations DDL & rows, run db:deploy twice, and check zero drift

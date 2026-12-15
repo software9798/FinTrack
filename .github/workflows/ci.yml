@@ -235,11 +235,24 @@ jobs:
             exit 1
           fi
 
-          echo "Starting TiKV ($TIKV_IMAGE)..."
-          docker run -d \
+          echo "=== Runner File Descriptor Limits ==="
+          RUNNER_SOFT_NOFILE=$(ulimit -Sn || echo unknown)
+          RUNNER_HARD_NOFILE=$(ulimit -Hn || echo unknown)
+          KERNEL_NR_OPEN=$(cat /proc/sys/fs/nr_open 2>/dev/null || echo unknown)
+          KERNEL_FILE_MAX=$(cat /proc/sys/fs/file-max 2>/dev/null || echo unknown)
+          echo "Runner shell nofile: soft=${RUNNER_SOFT_NOFILE}, hard=${RUNNER_HARD_NOFILE}"
+          echo "Kernel fs.nr_open=${KERNEL_NR_OPEN}, fs.file-max=${KERNEL_FILE_MAX}"
+          if [ "$KERNEL_NR_OPEN" != "unknown" ] && [ "$KERNEL_NR_OPEN" -lt 1048576 ]; then
+            echo "::error::Runner kernel fs.nr_open (${KERNEL_NR_OPEN}) is below requested TiKV Docker nofile limit (1048576). Docker cannot apply --ulimit nofile=1048576:1048576 on this runner."
+            exit 1
+          fi
+
+          echo "Starting TiKV ($TIKV_IMAGE) with --ulimit nofile=1048576:1048576..."
+          if ! docker run -d \
             --name "$TIKV_CONTAINER" \
             --network "$TIDB_NETWORK" \
             --network-alias tikv \
+            --ulimit nofile=1048576:1048576 \
             -v "${CONFIG_DIR}/tikv.toml:/etc/tikv/tikv.toml:ro" \
             "$TIKV_IMAGE" \
             --addr=0.0.0.0:20160 \
@@ -247,12 +260,27 @@ jobs:
             --status-addr=0.0.0.0:20180 \
             --data-dir=/tmp/tikv \
             --pd=pd:2379 \
-            --config=/etc/tikv/tikv.toml
+            --config=/etc/tikv/tikv.toml; then
+            echo "::error::Docker failed to start TiKV with --ulimit nofile=1048576:1048576."
+            echo "Runner shell nofile: soft=${RUNNER_SOFT_NOFILE}, hard=${RUNNER_HARD_NOFILE}"
+            echo "Kernel fs.nr_open=${KERNEL_NR_OPEN}, fs.file-max=${KERNEL_FILE_MAX}"
+            DOCKERD_PID=$(pgrep -x dockerd | head -n1 || true)
+            if [ -n "$DOCKERD_PID" ]; then
+              echo "=== dockerd open file limits ==="
+              sudo grep '^Max open files' "/proc/${DOCKERD_PID}/limits" 2>/dev/null || true
+            fi
+            exit 1
+          fi
+
+          TIKV_CONFIGURED_ULIMITS=$(docker inspect -f '{{json .HostConfig.Ulimits}}' "$TIKV_CONTAINER" 2>/dev/null || echo "")
+          echo "TiKV Docker HostConfig.Ulimits: ${TIKV_CONFIGURED_ULIMITS}"
 
           TIKV_READY=0
           for i in $(seq 1 45); do
             if [ "$(docker inspect -f '{{.State.Running}}' "$TIKV_CONTAINER" 2>/dev/null || echo false)" != "true" ]; then
               echo "::error::TiKV container exited unexpectedly."
+              echo "TiKV Docker HostConfig.Ulimits: ${TIKV_CONFIGURED_ULIMITS}"
+              echo "Runner kernel fs.nr_open=${KERNEL_NR_OPEN}, shell soft=${RUNNER_SOFT_NOFILE}, hard=${RUNNER_HARD_NOFILE}"
               docker logs --tail 200 "$TIKV_CONTAINER" || true
               exit 1
             fi
@@ -268,6 +296,29 @@ jobs:
             echo "::error::TiKV did not register as Up with PD in time."
             echo "PD stores response: $STORES_JSON"
             docker logs --tail 200 "$TIKV_CONTAINER" || true
+            exit 1
+          fi
+
+          TIKV_PID=$(docker inspect -f '{{.State.Pid}}' "$TIKV_CONTAINER" 2>/dev/null || echo 0)
+          TIKV_NOFILE_LINE=""
+          if [ -n "$TIKV_PID" ] && [ "$TIKV_PID" -gt 0 ] && [ -r "/proc/${TIKV_PID}/limits" ] 2>/dev/null; then
+            TIKV_NOFILE_LINE=$(grep '^Max open files' "/proc/${TIKV_PID}/limits" || true)
+          elif [ -n "$TIKV_PID" ] && [ "$TIKV_PID" -gt 0 ]; then
+            TIKV_NOFILE_LINE=$(sudo grep '^Max open files' "/proc/${TIKV_PID}/limits" 2>/dev/null || true)
+          fi
+          if [ -z "$TIKV_NOFILE_LINE" ]; then
+            TIKV_NOFILE_LINE=$(docker exec "$TIKV_CONTAINER" sh -c 'grep "^Max open files" /proc/1/limits' 2>/dev/null || true)
+          fi
+          echo "Effective TiKV container limits: ${TIKV_NOFILE_LINE:-<unreadable>}"
+          TIKV_SOFT_NOFILE=$(echo "$TIKV_NOFILE_LINE" | awk '{print $4}')
+          TIKV_HARD_NOFILE=$(echo "$TIKV_NOFILE_LINE" | awk '{print $5}')
+          if ! [[ "$TIKV_SOFT_NOFILE" =~ ^[0-9]+$ ]] || ! [[ "$TIKV_HARD_NOFILE" =~ ^[0-9]+$ ]]; then
+            echo "::error::Unable to verify effective soft/hard nofile limits inside TiKV container (PID=${TIKV_PID}, HostConfig.Ulimits=${TIKV_CONFIGURED_ULIMITS})."
+            exit 1
+          fi
+          echo "Verified TiKV container effective nofile limits: soft=${TIKV_SOFT_NOFILE}, hard=${TIKV_HARD_NOFILE}"
+          if [ "$TIKV_SOFT_NOFILE" -lt 1048576 ] || [ "$TIKV_HARD_NOFILE" -lt 1048576 ]; then
+            echo "::error::Effective TiKV nofile limits (soft=${TIKV_SOFT_NOFILE}, hard=${TIKV_HARD_NOFILE}) are below requested 1048576:1048576 (kernel fs.nr_open=${KERNEL_NR_OPEN})."
             exit 1
           fi
 
