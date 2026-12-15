@@ -4,15 +4,15 @@ import { classifyPrismaMigrateFailure } from './prismaDeployClassifier';
 
 /**
  * Runs idempotent `prisma migrate deploy` using FinTrack's strict-TLS-normalized MySQL DATABASE_URL.
- * - Supports Oracle Cloud Always Free MySQL HeatWave (primary) and optional Aiven/MySQL 8.x providers.
- * - Supports inline `DATABASE_SSL_CA_CERT` (PEM or base64) and Render Secret File `DATABASE_SSL_CA_PATH`.
+ * - Primary target: TiDB Cloud Starter (MySQL 8.0-compatible, port 4000, strict TLS with system ISRG Root X1 CA).
+ * - Also supports custom CA certificates via `DATABASE_SSL_CA_CERT` (PEM/base64) or `DATABASE_SSL_CA_PATH`.
  * - Safe for Render Free (which does not support paid preDeployCommand):
  *   set `RUN_MIGRATIONS_ON_START=false` after initial schema deployment to avoid running Prisma CLI
  *   checks on every 15-minute cold start while keeping `npm run db:deploy && npm run start:api` intact.
- * - Retries ONLY transient database connectivity errors (e.g. P1001, P1002, ECONNREFUSED) with
- *   bounded backoff.
+ * - Retries ONLY transient database connectivity errors (e.g. P1001, P1002, ECONNREFUSED, TiDB wake)
+ *   with bounded backoff.
  * - Fails IMMEDIATELY on permanent migration, schema, constraint, or auth errors (e.g. P3018, P3009,
- *   MySQL 1826/1060/1061/1091, P1000) to avoid masking failures or compounding failed migration state.
+ *   MySQL 1826/1060/1061/1091, TiDB 8200, P1000) to avoid masking failures or compounding failed migration state.
  * - Never runs `prisma migrate resolve`, `prisma migrate reset`, or destructive SQL, and never logs
  *   database passwords or connection strings.
  */

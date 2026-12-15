@@ -3,7 +3,7 @@ import { loadServerEnv } from '../src/config/env';
 
 /**
  * Validates `apps/api/prisma/schema.prisma` cleanly both in CI/local shells without `.env`
- * and in environments that set Oracle/Aiven `DATABASE_URL` with `ssl-mode=` parameters.
+ * and in environments that set TiDB Cloud Starter / MySQL `DATABASE_URL` with TLS parameters.
  * Never opens a live database connection and never prints credentials.
  */
 function main(): void {

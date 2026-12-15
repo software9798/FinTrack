@@ -151,7 +151,24 @@ function hasSupportingIndex(table: TableState, fkColumns: string[]): boolean {
   return false;
 }
 
-function applySqlToSchema(state: SchemaState, sql: string, sourceLabel: string): void {
+function extractEnumValues(colDef: string): string[] | null {
+  const match = colDef.match(/ENUM\s*\(([^)]+)\)/i);
+  if (!match) return null;
+  const values: string[] = [];
+  const regex = /'((?:[^'\\]|\\.)*)'/g;
+  let m: RegExpExecArray | null;
+  while ((m = regex.exec(match[1])) !== null) {
+    values.push(m[1]);
+  }
+  return values;
+}
+
+function applySqlToSchema(
+  state: SchemaState,
+  sql: string,
+  sourceLabel: string,
+  options: { enforceTidbStrictDdl?: boolean } = {}
+): void {
   const statements = splitSqlStatements(sql);
 
   for (let stmtIndex = 0; stmtIndex < statements.length; stmtIndex += 1) {
@@ -320,6 +337,13 @@ function applySqlToSchema(state: SchemaState, sql: string, sourceLabel: string):
       assert.ok(table, `${loc}: ALTER TABLE targets missing table '${tableName}'`);
 
       const clauses = splitTopLevelCommas(alterMatch[2]);
+      if (options.enforceTidbStrictDdl) {
+        assert.equal(
+          clauses.length,
+          1,
+          `${loc}: TiDB compatibility — ALTER TABLE on '${tableName}' must contain a single schema-change operation (found ${clauses.length} clauses)`
+        );
+      }
       const droppedFksInThisAlter = new Set<string>();
 
       for (const clause of clauses) {
@@ -447,6 +471,14 @@ function applySqlToSchema(state: SchemaState, sql: string, sourceLabel: string):
               `${loc}: Cannot DROP COLUMN '${tableName}.${colName}' while referenced by FK '${fkName}'`
             );
           }
+          if (options.enforceTidbStrictDdl) {
+            for (const [idxName, idxDef] of table.indexes.entries()) {
+              assert.ok(
+                !idxDef.columns.includes(colName),
+                `${loc}: TiDB compatibility — Cannot DROP COLUMN '${tableName}.${colName}' while covered by index '${idxName}'`
+              );
+            }
+          }
           table.columns.delete(colName);
           continue;
         }
@@ -459,7 +491,38 @@ function applySqlToSchema(state: SchemaState, sql: string, sourceLabel: string):
             !table.columns.has(colName),
             `${loc}: MySQL 1060 — Duplicate column '${colName}' on '${tableName}'`
           );
-          table.columns.set(colName, addColMatch[2].trim().replace(/\s+/g, ' '));
+          const colDef = addColMatch[2].trim().replace(/\s+/g, ' ');
+          const afterMatch = colDef.match(/\bAFTER\s+`([^`]+)`/i);
+          if (afterMatch) {
+            assert.ok(
+              table.columns.has(afterMatch[1]),
+              `${loc}: MySQL/TiDB 1054 — AFTER references missing column '${tableName}.${afterMatch[1]}'`
+            );
+          }
+          table.columns.set(colName, colDef);
+          continue;
+        }
+
+        // CHANGE COLUMN `old` `new` <def>
+        const changeColMatch = clause.match(
+          /^CHANGE\s+(?:COLUMN\s+)?`([^`]+)`\s+`([^`]+)`\s+([\s\S]+)$/i
+        );
+        if (changeColMatch) {
+          const oldCol = changeColMatch[1];
+          const newCol = changeColMatch[2];
+          const newDef = changeColMatch[3].trim().replace(/\s+/g, ' ');
+          assert.ok(
+            table.columns.has(oldCol),
+            `${loc}: MySQL 1054 — Cannot CHANGE missing column '${oldCol}' on '${tableName}'`
+          );
+          if (oldCol !== newCol) {
+            assert.ok(
+              !table.columns.has(newCol),
+              `${loc}: MySQL 1060 — Cannot rename '${oldCol}' to existing column '${newCol}' on '${tableName}'`
+            );
+            table.columns.delete(oldCol);
+          }
+          table.columns.set(newCol, newDef);
           continue;
         }
 
@@ -471,7 +534,40 @@ function applySqlToSchema(state: SchemaState, sql: string, sourceLabel: string):
             table.columns.has(colName),
             `${loc}: MySQL 1054 — Cannot MODIFY missing column '${colName}' on '${tableName}'`
           );
-          table.columns.set(colName, modColMatch[2].trim().replace(/\s+/g, ' '));
+          const prevDef = table.columns.get(colName)!;
+          const nextDef = modColMatch[2].trim().replace(/\s+/g, ' ');
+
+          if (options.enforceTidbStrictDdl) {
+            for (const [idxName, idxDef] of table.indexes.entries()) {
+              assert.ok(
+                !idxDef.columns.includes(colName),
+                `${loc}: TiDB Error 8200 — Cannot MODIFY COLUMN '${tableName}.${colName}' while covered by index '${idxName}' (drop index first or use column swap)`
+              );
+            }
+
+            const prevVarchar = prevDef.match(/VARCHAR\s*\(\s*(\d+)\s*\)/i);
+            const nextVarchar = nextDef.match(/VARCHAR\s*\(\s*(\d+)\s*\)/i);
+            if (prevVarchar && nextVarchar) {
+              assert.ok(
+                Number(nextVarchar[1]) >= Number(prevVarchar[1]),
+                `${loc}: TiDB Error 8200 — Avoid in-place VARCHAR shrink on '${tableName}.${colName}' (${prevVarchar[1]} -> ${nextVarchar[1]}); use a column swap`
+              );
+            }
+
+            const prevEnum = extractEnumValues(prevDef);
+            const nextEnum = extractEnumValues(nextDef);
+            if (prevEnum && nextEnum) {
+              const isAppendOnly =
+                nextEnum.length >= prevEnum.length &&
+                prevEnum.every((val, idx) => nextEnum[idx] === val);
+              assert.ok(
+                isAppendOnly,
+                `${loc}: TiDB Error 8200 — In-place MODIFY COLUMN on ENUM '${tableName}.${colName}' must be append-only (use column swap to remove/reorder values)`
+              );
+            }
+          }
+
+          table.columns.set(colName, nextDef);
           continue;
         }
 
@@ -508,6 +604,9 @@ test('classifyPrismaMigrateFailure fails fast on permanent Prisma & MySQL migrat
     ['ERROR 1091 (42000): Can\'t DROP \'budgets_workspace_id_category_id_period_start_period_end_key\'', 'MYSQL_1091'],
     ['ERROR 1553 (HY000): Cannot drop index \'x\': needed in a foreign key constraint', 'MYSQL_1553'],
     ['ERROR 3750 (HY000): Unable to create or change a table without a primary key', 'MYSQL_3750'],
+    ['ERROR 8200 (HY000): Unsupported multi schema change', 'TIDB_8200'],
+    ['ERROR 1054 (42S22): Unknown column \'contact_email\' in \'businesses\'', 'MYSQL_1054'],
+    ['ERROR 1072 (42000): Key column \'entry_type\' doesn\'t exist in table', 'MYSQL_1072'],
     ['Error: P1000: Authentication failed against database server', 'P1000'],
   ];
 
@@ -533,13 +632,15 @@ test('classifyPrismaMigrateFailure fails fast on permanent Prisma & MySQL migrat
 
 test('classifyPrismaMigrateFailure retries genuine transient database connectivity errors', () => {
   const transientSamples: Array<[string, string]> = [
-    ['Error: P1001: Can\'t reach database server at `10.0.0.10`:`3306`', 'P1001'],
-    ['Error: P1002: The database server at `host`:`3306` was reached but timed out.', 'P1002'],
+    ['Error: P1001: Can\'t reach database server at `gateway01.us-west-2.prod.aws.tidbcloud.com`:`4000`', 'P1001'],
+    ['Error: P1002: The database server at `host`:`4000` was reached but timed out.', 'P1002'],
     ['Error: P1008: Operations timed out after 10000ms', 'P1008'],
     ['Error: P1017: Server has closed the connection.', 'P1017'],
     ['Error: P2024: Timed out fetching a new connection from the connection pool', 'P2024'],
-    ['connect ECONNREFUSED 127.0.0.1:3306', 'NETWORK_ERROR'],
+    ['connect ECONNREFUSED 127.0.0.1:4000', 'NETWORK_ERROR'],
     ['read ETIMEDOUT', 'NETWORK_ERROR'],
+    ['TiKV server timeout during cluster wake', 'NETWORK_ERROR'],
+    ['region is unavailable', 'NETWORK_ERROR'],
   ];
 
   for (const [sample, expectedCode] of transientSamples) {
@@ -550,7 +651,7 @@ test('classifyPrismaMigrateFailure retries genuine transient database connectivi
   }
 });
 
-test('All Prisma MySQL migrations execute cleanly in chronological order with exact schema.prisma parity', () => {
+test('All Prisma MySQL migrations execute cleanly under strict MySQL 8.4 + TiDB DDL rules with exact schema.prisma parity', () => {
   const migrationsRoot = path.resolve(process.cwd(), 'apps/api/prisma/migrations');
   const migrationDirs = fs
     .readdirSync(migrationsRoot, { withFileTypes: true })
@@ -560,7 +661,7 @@ test('All Prisma MySQL migrations execute cleanly in chronological order with ex
 
   assert.ok(migrationDirs.length >= 6, 'Expected all 6 FinTrack Prisma migrations');
 
-  // 1. Replay every migration.sql strictly in chronological order
+  // 1. Replay every migration.sql strictly in chronological order with TiDB DDL rules enforced
   const migratedState: SchemaState = {
     tables: new Map(),
     globalForeignKeys: new Map(),
@@ -570,7 +671,7 @@ test('All Prisma MySQL migrations execute cleanly in chronological order with ex
     const sqlPath = path.join(migrationsRoot, dir, 'migration.sql');
     assert.ok(fs.existsSync(sqlPath), `Missing migration.sql in ${dir}`);
     const sql = fs.readFileSync(sqlPath, 'utf8');
-    applySqlToSchema(migratedState, sql, dir);
+    applySqlToSchema(migratedState, sql, dir, { enforceTidbStrictDdl: true });
   }
 
   // 2. Generate the authoritative target DDL directly from apps/api/prisma/schema.prisma

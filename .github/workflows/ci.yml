@@ -122,7 +122,83 @@ jobs:
       - name: Verify migrated MySQL 8.4 schema has zero drift from schema.prisma
         env:
           DATABASE_URL: mysql://fintrack_ci:ci_user_password@127.0.0.1:3306/fintrack_ci_db
-        run: npx prisma migrate diff --from-url "$DATABASE_URL" --to-schema-datamodel apps/api/prisma/schema.prisma --exit-code
+        run: |
+          if ! npx prisma migrate diff --from-url "$DATABASE_URL" --to-schema-datamodel apps/api/prisma/schema.prisma --exit-code; then
+            echo "::error::Schema drift detected on MySQL 8.4. Expected reconciliation SQL:"
+            npx prisma migrate diff --from-url "$DATABASE_URL" --to-schema-datamodel apps/api/prisma/schema.prisma --script || true
+            exit 1
+          fi
+
+  tidb-migration-check:
+    name: Isolated TiDB Migration Verification
+    runs-on: ubuntu-latest
+    services:
+      tidb:
+        image: pingcap/tidb:latest
+        ports:
+          - 4000:4000
+          - 10080:10080
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22.14.0
+          cache: npm
+
+      - name: Install dependencies reproducibly
+        run: npm ci
+
+      - name: Wait for TiDB SQL endpoint (port 4000) and create test database
+        run: |
+          READY=0
+          for i in $(seq 1 30); do
+            if printf 'CREATE DATABASE IF NOT EXISTS `fintrack_ci_db` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;\n' | npx prisma db execute --url "mysql://root@127.0.0.1:4000/mysql" --stdin >/dev/null 2>&1; then
+              echo "TiDB SQL endpoint (127.0.0.1:4000) is ready and fintrack_ci_db is initialized."
+              READY=1
+              break
+            fi
+            echo "Waiting for TiDB SQL port 4000 ($i/30)..."
+            sleep 2
+          done
+          if [ "$READY" -ne 1 ]; then
+            echo "::error::TiDB SQL endpoint at 127.0.0.1:4000 did not become ready in time."
+            exit 1
+          fi
+
+      - name: Generate and validate Prisma client & schema
+        env:
+          DATABASE_URL: mysql://root@127.0.0.1:4000/fintrack_ci_db
+        run: npm run db:generate && npm run db:validate
+
+      - name: Deploy all Prisma migrations against isolated TiDB (initial run)
+        env:
+          DATABASE_URL: mysql://root@127.0.0.1:4000/fintrack_ci_db
+          RUN_MIGRATIONS_ON_START: "true"
+        run: npm run db:deploy
+
+      - name: Re-run Prisma migrations against isolated TiDB to verify idempotency
+        env:
+          DATABASE_URL: mysql://root@127.0.0.1:4000/fintrack_ci_db
+          RUN_MIGRATIONS_ON_START: "true"
+        run: npm run db:deploy
+
+      - name: Verify Prisma migration status on TiDB is clean
+        env:
+          DATABASE_URL: mysql://root@127.0.0.1:4000/fintrack_ci_db
+        run: npx prisma migrate status --schema=apps/api/prisma/schema.prisma
+
+      - name: Verify migrated TiDB schema has zero drift from schema.prisma
+        env:
+          DATABASE_URL: mysql://root@127.0.0.1:4000/fintrack_ci_db
+        run: |
+          if ! npx prisma migrate diff --from-url "$DATABASE_URL" --to-schema-datamodel apps/api/prisma/schema.prisma --exit-code; then
+            echo "::error::Schema drift detected on TiDB. Expected reconciliation SQL:"
+            npx prisma migrate diff --from-url "$DATABASE_URL" --to-schema-datamodel apps/api/prisma/schema.prisma --script || true
+            exit 1
+          fi
 
   python-ai-analytics:
     name: Python FastAPI Analytics (Syntax, Unit Tests & Docker Build)

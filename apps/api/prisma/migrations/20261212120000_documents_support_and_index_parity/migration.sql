@@ -1,43 +1,94 @@
 -- Migration: Align Workspaces index, ReceiptDocument v2 columns/FK/indexes, and SupportTicket table
--- Brings the MySQL 8.4 / Oracle MySQL HeatWave schema into exact parity with apps/api/prisma/schema.prisma.
+-- Brings the TiDB Cloud Starter (MySQL 8.0-compatible) & MySQL 8.4 schema into exact parity with apps/api/prisma/schema.prisma.
+-- Uses single-operation ALTER TABLE statements and TiDB-safe ENUM column swaps (avoids TiDB Error 8200 / 1072).
 
 -- 1. Workspaces: replace (type, is_active) index with (type, is_active, archived_at)
 ALTER TABLE `workspaces`
-  ADD INDEX `workspaces_type_is_active_archived_at_idx`(`type`, `is_active`, `archived_at`),
+  ADD INDEX `workspaces_type_is_active_archived_at_idx`(`type`, `is_active`, `archived_at`);
+
+ALTER TABLE `workspaces`
   DROP INDEX `workspaces_type_is_active_idx`;
 
--- 2. Receipt Documents: safely transition ocr_status ENUM under MySQL 8.4 strict mode
+-- 2. Receipt Documents: add workspace_id-prefixed index FIRST so receipt_documents_workspace_id_fkey
+--    keeps a supporting index while dropping/rebuilding receipt_documents_workspace_id_ocr_status_idx.
 ALTER TABLE `receipt_documents`
-  MODIFY COLUMN `ocr_status` ENUM('PENDING', 'PROCESSED', 'UPLOADED', 'PROCESSING', 'REVIEW_REQUIRED', 'CONFIRMED', 'FAILED') NOT NULL DEFAULT 'UPLOADED';
-
-UPDATE `receipt_documents`
-  SET `ocr_status` = 'UPLOADED'
-  WHERE `ocr_status` = 'PENDING';
-
-UPDATE `receipt_documents`
-  SET `ocr_status` = 'CONFIRMED'
-  WHERE `ocr_status` = 'PROCESSED';
+  ADD INDEX `receipt_documents_workspace_id_transaction_id_idx`(`workspace_id`, `transaction_id`);
 
 ALTER TABLE `receipt_documents`
-  MODIFY COLUMN `ocr_status` ENUM('UPLOADED', 'PROCESSING', 'REVIEW_REQUIRED', 'CONFIRMED', 'FAILED') NOT NULL DEFAULT 'UPLOADED',
-  ADD COLUMN `invoice_id` BIGINT UNSIGNED NULL AFTER `transaction_id`,
-  ADD COLUMN `file_size_bytes` INTEGER UNSIGNED NOT NULL DEFAULT 0 AFTER `mime_type`,
-  ADD COLUMN `sha256_hash` VARCHAR(64) NULL AFTER `file_size_bytes`,
-  ADD COLUMN `document_kind` ENUM('RECEIPT_IMAGE', 'SHOPPING_BILL', 'EXPENSE_RECEIPT', 'BUSINESS_PURCHASE_INVOICE', 'PDF_DOCUMENT', 'OTHER') NOT NULL DEFAULT 'RECEIPT_IMAGE' AFTER `storage_url`,
-  ADD COLUMN `processing_error` TEXT NULL AFTER `ocr_status`,
-  ADD COLUMN `extracted_tax_amount` DECIMAL(19, 4) NULL AFTER `extracted_amount`,
-  ADD COLUMN `invoice_number` VARCHAR(64) NULL AFTER `extracted_date`,
-  ADD COLUMN `suggested_category` VARCHAR(80) NULL AFTER `invoice_number`,
-  ADD COLUMN `suggested_workspace_scope` VARCHAR(24) NULL AFTER `suggested_category`,
-  ADD COLUMN `category` VARCHAR(80) NULL AFTER `suggested_workspace_scope`,
-  ADD COLUMN `notes` TEXT NULL AFTER `category`,
-  ADD COLUMN `extraction_confidence` DECIMAL(5, 4) NULL AFTER `notes`,
-  ADD COLUMN `is_archived` BOOLEAN NOT NULL DEFAULT false AFTER `extracted_json`,
-  ADD COLUMN `archived_at` DATETIME(3) NULL AFTER `is_archived`,
-  ADD COLUMN `confirmed_at` DATETIME(3) NULL AFTER `archived_at`,
-  ADD INDEX `receipt_documents_workspace_id_is_archived_created_at_idx`(`workspace_id`, `is_archived`, `created_at`),
-  ADD INDEX `receipt_documents_workspace_id_category_idx`(`workspace_id`, `category`),
-  ADD INDEX `receipt_documents_workspace_id_transaction_id_idx`(`workspace_id`, `transaction_id`),
+  DROP INDEX `receipt_documents_workspace_id_ocr_status_idx`;
+
+ALTER TABLE `receipt_documents`
+  ADD COLUMN `ocr_status_new` ENUM('UPLOADED', 'PROCESSING', 'REVIEW_REQUIRED', 'CONFIRMED', 'FAILED') NOT NULL DEFAULT 'UPLOADED' AFTER `ocr_status`;
+
+UPDATE `receipt_documents`
+  SET `ocr_status_new` = CASE `ocr_status`
+    WHEN 'PENDING' THEN 'UPLOADED'
+    WHEN 'PROCESSED' THEN 'CONFIRMED'
+    WHEN 'FAILED' THEN 'FAILED'
+    ELSE 'UPLOADED'
+  END;
+
+ALTER TABLE `receipt_documents`
+  DROP COLUMN `ocr_status`;
+
+ALTER TABLE `receipt_documents`
+  CHANGE COLUMN `ocr_status_new` `ocr_status` ENUM('UPLOADED', 'PROCESSING', 'REVIEW_REQUIRED', 'CONFIRMED', 'FAILED') NOT NULL DEFAULT 'UPLOADED';
+
+ALTER TABLE `receipt_documents`
+  ADD INDEX `receipt_documents_workspace_id_ocr_status_idx`(`workspace_id`, `ocr_status`);
+
+ALTER TABLE `receipt_documents`
+  ADD COLUMN `invoice_id` BIGINT UNSIGNED NULL AFTER `transaction_id`;
+
+ALTER TABLE `receipt_documents`
+  ADD COLUMN `file_size_bytes` INTEGER UNSIGNED NOT NULL DEFAULT 0 AFTER `mime_type`;
+
+ALTER TABLE `receipt_documents`
+  ADD COLUMN `sha256_hash` VARCHAR(64) NULL AFTER `file_size_bytes`;
+
+ALTER TABLE `receipt_documents`
+  ADD COLUMN `document_kind` ENUM('RECEIPT_IMAGE', 'SHOPPING_BILL', 'EXPENSE_RECEIPT', 'BUSINESS_PURCHASE_INVOICE', 'PDF_DOCUMENT', 'OTHER') NOT NULL DEFAULT 'RECEIPT_IMAGE' AFTER `storage_url`;
+
+ALTER TABLE `receipt_documents`
+  ADD COLUMN `processing_error` TEXT NULL AFTER `ocr_status`;
+
+ALTER TABLE `receipt_documents`
+  ADD COLUMN `extracted_tax_amount` DECIMAL(19, 4) NULL AFTER `extracted_amount`;
+
+ALTER TABLE `receipt_documents`
+  ADD COLUMN `invoice_number` VARCHAR(64) NULL AFTER `extracted_date`;
+
+ALTER TABLE `receipt_documents`
+  ADD COLUMN `suggested_category` VARCHAR(80) NULL AFTER `invoice_number`;
+
+ALTER TABLE `receipt_documents`
+  ADD COLUMN `suggested_workspace_scope` VARCHAR(24) NULL AFTER `suggested_category`;
+
+ALTER TABLE `receipt_documents`
+  ADD COLUMN `category` VARCHAR(80) NULL AFTER `suggested_workspace_scope`;
+
+ALTER TABLE `receipt_documents`
+  ADD COLUMN `notes` TEXT NULL AFTER `category`;
+
+ALTER TABLE `receipt_documents`
+  ADD COLUMN `extraction_confidence` DECIMAL(5, 4) NULL AFTER `notes`;
+
+ALTER TABLE `receipt_documents`
+  ADD COLUMN `is_archived` BOOLEAN NOT NULL DEFAULT false AFTER `extracted_json`;
+
+ALTER TABLE `receipt_documents`
+  ADD COLUMN `archived_at` DATETIME(3) NULL AFTER `is_archived`;
+
+ALTER TABLE `receipt_documents`
+  ADD COLUMN `confirmed_at` DATETIME(3) NULL AFTER `archived_at`;
+
+ALTER TABLE `receipt_documents`
+  ADD INDEX `receipt_documents_workspace_id_is_archived_created_at_idx`(`workspace_id`, `is_archived`, `created_at`);
+
+ALTER TABLE `receipt_documents`
+  ADD INDEX `receipt_documents_workspace_id_category_idx`(`workspace_id`, `category`);
+
+ALTER TABLE `receipt_documents`
   ADD INDEX `receipt_documents_workspace_id_invoice_id_idx`(`workspace_id`, `invoice_id`);
 
 ALTER TABLE `receipt_documents`

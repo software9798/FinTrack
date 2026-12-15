@@ -1,11 +1,12 @@
 # Render Blueprint for FinTrack v2.4.0 Zero-Cost Cloud Deployment
-# - fintrack-api: Node.js + Express REST API + Prisma (Oracle Cloud Always Free MySQL HeatWave + Cloudflare R2 + Gemini)
+# - fintrack-api: Node.js + Express REST API + Prisma (TiDB Cloud Starter + Cloudflare R2 + Gemini)
 # - fintrack-ai-analytics: Python FastAPI + Pandas + NumPy + Scikit-learn microservice (Docker)
 #
 # Notes:
 # - Frontend (React + Vite) is deployed on Vercel Hobby using /vercel.json.
-# - Primary database is Oracle Cloud Always Free MySQL HeatWave (MySQL 8.4/8.0) via OCI Network Load Balancer + strict TLS.
-#   (Aiven MySQL 8 remains supported as an optional alternative without code changes.)
+# - Primary database is TiDB Cloud Starter (MySQL 8.0-compatible, port 4000, mandatory strict TLS).
+#   Render Linux automatically verifies TiDB Cloud's ISRG Root X1 certificate via /etc/ssl/certs/ca-certificates.crt
+#   (custom CA override remains optionally supported via DATABASE_SSL_CA_CERT or DATABASE_SSL_CA_PATH).
 # - Private receipts/documents are stored in Cloudflare R2 (DOCUMENT_STORAGE_DRIVER=r2).
 # - Render Free provides 750 shared free instance hours/month per workspace (512 MB RAM, 15-min inactivity spin-down).
 # - Render Free does not support paid preDeployCommand; after the initial schema migration succeeds,
@@ -29,22 +30,18 @@ services:
       # Keep Node.js heap safely inside Render Free 512 MB RAM ceiling
       - key: NODE_OPTIONS
         value: --max-old-space-size=384
-      # Oracle Cloud MySQL HeatWave connection URI (via OCI NLB hostname/IP + TLS) or optional Aiven MySQL URI.
+      # TiDB Cloud Starter connection URI (MySQL 8.0-compatible, port 4000, strict TLS).
       # URL-encode special characters in passwords. Example:
-      # mysql://fintrack_app:ENCODED_PASS@<OCI_NLB_DNS_OR_HOST>:3306/fintrack_db?ssl-mode=VERIFY_IDENTITY
+      # mysql://<USER_PREFIX>.root:ENCODED_PASS@gateway01.<region>.prod.aws.tidbcloud.com:4000/fintrack_db?sslaccept=strict
       - key: DATABASE_URL
         sync: false
-      # Provider CA certificate (Oracle Cloud MySQL HeatWave CA / BYOC CA or optional Aiven ca.pem)
-      # Option A: Paste PEM (escaped \n) or base64-encoded PEM in DATABASE_SSL_CA_CERT
-      - key: DATABASE_SSL_CA_CERT
-        sync: false
-      # Option B: Upload CA bundle as a Render Secret File and set path (e.g. /etc/secrets/oracle-mysql-ca.pem)
-      - key: DATABASE_SSL_CA_PATH
-        sync: false
-      # Strict TLS certificate validation is mandatory; FinTrack rejects false
+      # Strict TLS certificate validation is mandatory; FinTrack rejects false.
+      # For TiDB Cloud Starter (*.tidbcloud.com), FinTrack automatically binds Render's system CA bundle
+      # (/etc/ssl/certs/ca-certificates.crt, which includes ISRG Root X1) for Prisma `sslcert` verification.
+      # Optional: Set DATABASE_SSL_CA_CERT or DATABASE_SSL_CA_PATH only if using a custom/Dedicated CA bundle.
       - key: DATABASE_SSL_REJECT_UNAUTHORIZED
         value: "true"
-      # Conservative Prisma connection pool for Render Free (512 MB RAM) + Oracle Always Free MySQL
+      # Conservative Prisma connection pool for Render Free (512 MB RAM) + TiDB Cloud Starter
       - key: DATABASE_CONNECTION_LIMIT
         value: "5"
       # Run idempotent `prisma migrate deploy` on initial deploy; set to "false" afterward for faster cold starts

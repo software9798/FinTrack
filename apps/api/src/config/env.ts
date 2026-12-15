@@ -17,9 +17,15 @@ export interface MysqlTlsOptions {
   connectionLimit?: number;
   poolTimeoutSeconds?: number;
   connectTimeoutSeconds?: number;
+  /** Optional override for system CA bundle auto-detection (used in unit tests). */
+  systemCaFallbackPath?: string | null;
 }
 
-export type MysqlProviderHint = 'oracle-mysql-heatwave' | 'aiven-mysql' | 'mysql';
+export type MysqlProviderHint =
+  | 'tidb-cloud'
+  | 'mysql'
+  | 'aiven-mysql'
+  | 'oracle-mysql-heatwave';
 
 export interface ParsedDatabaseUrl {
   url: string | undefined;
@@ -34,10 +40,34 @@ export interface ParsedDatabaseUrl {
 let cachedCaHash: string | null = null;
 let cachedCaPath: string | null = null;
 
+const SYSTEM_CA_BUNDLE_CANDIDATES = [
+  '/etc/ssl/certs/ca-certificates.crt', // Debian / Ubuntu / Render Linux (includes ISRG Root X1 for TiDB Cloud)
+  '/etc/pki/tls/certs/ca-bundle.crt', // RHEL / Amazon Linux / Fedora
+  '/etc/ssl/ca-bundle.pem', // openSUSE
+  '/etc/ssl/cert.pem', // Alpine / macOS
+];
+
+/**
+ * Resolves the host OS trusted root CA bundle for managed TLS databases signed by public CAs
+ * such as TiDB Cloud Starter (Let's Encrypt ISRG Root X1).
+ */
+export function detectSystemCaBundlePath(): string | undefined {
+  for (const candidate of SYSTEM_CA_BUNDLE_CANDIDATES) {
+    try {
+      if (fs.existsSync(candidate)) {
+        return candidate;
+      }
+    } catch {
+      // Ignore permission/stat issues and check next candidate
+    }
+  }
+  return undefined;
+}
+
 /**
  * Decodes an inline PEM string (with real or escaped `\n` newlines) or base64-encoded PEM
  * certificate and materializes it to a private `0600` runtime file for Prisma MySQL TLS
- * (e.g. Oracle Cloud MySQL HeatWave CA bundle or optional Aiven `ca.pem` stored in Render env).
+ * (e.g. TiDB Cloud custom/Dedicated CA bundle or optional external MySQL CA stored in Render env).
  */
 export function materializeMysqlCaCert(rawInput: string | undefined): string | undefined {
   if (!rawInput) return undefined;
@@ -79,6 +109,12 @@ export function materializeMysqlCaCert(rawInput: string | undefined): string | u
 
 function detectProviderHint(hostname: string): MysqlProviderHint {
   const host = hostname.toLowerCase();
+  if (host.endsWith('.tidbcloud.com')) {
+    return 'tidb-cloud';
+  }
+  if (host.endsWith('.aivencloud.com')) {
+    return 'aiven-mysql';
+  }
   if (
     host.endsWith('.oraclevcn.com') ||
     host.endsWith('.oraclecloud.com') ||
@@ -86,28 +122,34 @@ function detectProviderHint(hostname: string): MysqlProviderHint {
   ) {
     return 'oracle-mysql-heatwave';
   }
-  if (host.endsWith('.aivencloud.com')) {
-    return 'aiven-mysql';
-  }
   return 'mysql';
 }
 
 function isLocalHostname(hostname: string): boolean {
   const host = hostname.toLowerCase();
-  return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === 'mysql';
+  return (
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '::1' ||
+    host === 'mysql' ||
+    host === 'tidb'
+  );
 }
 
 /**
  * Normalizes and validates DATABASE_URL strictly for Prisma's MySQL datasource (`mysql://`).
- * - Supports Oracle Cloud Always Free MySQL HeatWave (primary) and optional Aiven/external MySQL 8/8.4
+ * - Primary target: TiDB Cloud Starter (MySQL 8.0-compatible, port 4000, strict TLS with ISRG Root X1)
+ * - Compatible with standard MySQL 8.0/8.4 and external managed MySQL providers
  * - Supports URL-encoded credentials safely
  * - Strips accidental wrapping quotes from Secrets panels or `.env` files
  * - Normalizes common MySQL aliases (`mysql2://`, `mariadb://`, `jdbc:mysql://`) to `mysql://`
- * - Translates standard MySQL TLS query parameters (`ssl-mode`, `sslmode`, `sslMode`)
+ * - Translates standard MySQL TLS query parameters (`ssl-mode`, `sslmode`, `sslMode`, `ssl`)
  *   into Prisma-compatible strict TLS parameters (`sslaccept=strict`, `sslcert=<path>`)
- * - Enforces strict TLS certificate validation — refuses `accept_invalid_certs` or
- *   `DATABASE_SSL_REJECT_UNAUTHORIZED=false` so TLS certificate validation is never silently disabled
- * - Applies conservative Prisma pool/timeout parameters for Render Free (512 MB RAM) when requested
+ * - Automatically attaches the system CA trust bundle (e.g. `/etc/ssl/certs/ca-certificates.crt`
+ *   on Render Linux) for TiDB Cloud Starter (`*.tidbcloud.com`) when no custom CA is supplied
+ * - Enforces strict TLS certificate validation — refuses `accept_invalid_certs`, `ssl-mode=DISABLED`,
+ *   or `DATABASE_SSL_REJECT_UNAUTHORIZED=false`
+ * - Applies conservative Prisma pool/timeout parameters for Render Free (512 MB RAM) when remote
  */
 export function parseMysqlDatabaseUrl(
   rawInput: string | undefined,
@@ -142,6 +184,8 @@ export function parseMysqlDatabaseUrl(
   const isPlaceholder =
     cleaned.includes('YOUR_MYSQL_USER') ||
     cleaned.includes('YOUR_MYSQL_PASSWORD') ||
+    cleaned.includes('YOUR_TIDB_USER') ||
+    cleaned.includes('YOUR_TIDB_PASSWORD') ||
     cleaned.includes('YOUR_ORACLE_PASSWORD') ||
     cleaned.includes('YOUR_AIVEN_PASSWORD') ||
     cleaned.includes('placeholder:placeholder') ||
@@ -158,7 +202,7 @@ export function parseMysqlDatabaseUrl(
     return {
       ...emptyResult,
       invalidReason:
-        'DATABASE_SSL_REJECT_UNAUTHORIZED=false is prohibited. Strict TLS certificate validation is required; configure DATABASE_SSL_CA_CERT or DATABASE_SSL_CA_PATH instead.',
+        'DATABASE_SSL_REJECT_UNAUTHORIZED=false is prohibited. Strict TLS certificate validation is required; use system root CAs (automatic for TiDB Cloud Starter) or configure DATABASE_SSL_CA_CERT / DATABASE_SSL_CA_PATH.',
     };
   }
 
@@ -201,8 +245,25 @@ export function parseMysqlDatabaseUrl(
     return {
       ...emptyResult,
       invalidReason:
-        'DATABASE_URL contains sslaccept=accept_invalid_certs, which disables TLS certificate validation. Use sslaccept=strict with DATABASE_SSL_CA_CERT or DATABASE_SSL_CA_PATH.',
+        'DATABASE_URL contains sslaccept=accept_invalid_certs, which disables TLS certificate validation. Use sslaccept=strict with a trusted CA bundle.',
     };
+  }
+
+  const rawSslParam = parsed.searchParams.get('ssl')?.trim();
+  if (rawSslParam) {
+    const normalizedSsl = rawSslParam.toLowerCase();
+    if (
+      normalizedSsl === 'false' ||
+      normalizedSsl === '0' ||
+      normalizedSsl.includes('"rejectunauthorized":false') ||
+      normalizedSsl.includes("'rejectunauthorized':false")
+    ) {
+      return {
+        ...emptyResult,
+        invalidReason:
+          'Disabling TLS or rejectUnauthorized via the `ssl` URL parameter is not permitted. Use strict TLS validation instead.',
+      };
+    }
   }
 
   const sslModeParam = (
@@ -218,7 +279,7 @@ export function parseMysqlDatabaseUrl(
     return {
       ...emptyResult,
       invalidReason:
-        'Disabling TLS via ssl-mode=DISABLED is not permitted for production MySQL connections.',
+        'Disabling TLS via ssl-mode=DISABLED is not permitted for production database connections.',
     };
   }
 
@@ -226,10 +287,10 @@ export function parseMysqlDatabaseUrl(
   const databaseName = parsed.pathname.replace(/^\/+/, '').trim() || 'fintrack_db';
 
   const isManagedTlsHost =
-    providerHint === 'oracle-mysql-heatwave' ||
+    providerHint === 'tidb-cloud' ||
     providerHint === 'aiven-mysql' ||
-    parsed.hostname.endsWith('.psdb.cloud') ||
-    parsed.hostname.endsWith('.tidbcloud.com');
+    providerHint === 'oracle-mysql-heatwave' ||
+    parsed.hostname.endsWith('.psdb.cloud');
 
   const explicitCaPath = tlsOptions.caCertPath?.trim() || undefined;
   const materializedCaPath = explicitCaPath
@@ -241,14 +302,15 @@ export function parseMysqlDatabaseUrl(
     isManagedTlsHost ||
     Boolean(parsed.searchParams.get('sslcert')) ||
     Boolean(explicitSslAccept) ||
+    Boolean(rawSslParam) ||
     ['REQUIRED', 'REQUIRE', 'VERIFY_CA', 'VERIFY_IDENTITY', 'VERIFY-CA', 'VERIFY-FULL'].includes(
       sslModeParam
     );
 
   let mutatedParams = false;
 
-  // Strip generic MySQL CLI/JDBC ssl-mode params because Prisma's MySQL driver uses `sslaccept` & `sslcert`
-  for (const legacyKey of ['ssl-mode', 'sslmode', 'sslMode']) {
+  // Strip generic MySQL CLI/JDBC/mysql2 SSL params because Prisma's MySQL driver uses `sslaccept` & `sslcert`
+  for (const legacyKey of ['ssl-mode', 'sslmode', 'sslMode', 'ssl']) {
     if (parsed.searchParams.has(legacyKey)) {
       parsed.searchParams.delete(legacyKey);
       mutatedParams = true;
@@ -260,6 +322,16 @@ export function parseMysqlDatabaseUrl(
     parsed.searchParams.set('sslcert', materializedCaPath);
     caConfigured = true;
     mutatedParams = true;
+  } else if (providerHint === 'tidb-cloud' && !parsed.searchParams.has('sslcert')) {
+    const systemCaPath =
+      tlsOptions.systemCaFallbackPath !== undefined
+        ? tlsOptions.systemCaFallbackPath || undefined
+        : detectSystemCaBundlePath();
+    if (systemCaPath) {
+      parsed.searchParams.set('sslcert', systemCaPath);
+      caConfigured = true;
+      mutatedParams = true;
+    }
   }
 
   if (wantsTls && !parsed.searchParams.has('sslaccept')) {

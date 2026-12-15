@@ -149,6 +149,23 @@ const PERMANENT_RULES: PatternRule[] = [
     pattern: /\b(?:Error\s*code\s*:?\s*|errno\s*:?\s*|ERROR\s+)3780\b|are incompatible/i,
     reason: 'MySQL Error 3780: Referencing and referenced foreign key column types are incompatible.',
   },
+  {
+    code: 'TIDB_8200',
+    pattern: /\b(?:Error\s*code\s*:?\s*|errno\s*:?\s*|ERROR\s+)8200\b|Unsupported multi schema change|Unsupported modify column|Unsupported DDL/i,
+    reason: 'TiDB Error 8200: Unsupported DDL or multi-schema change statement.',
+    guidance:
+      'Split multi-clause ALTER TABLE operations into single-operation statements and use column swaps instead of in-place ENUM shrinking/reordering.',
+  },
+  {
+    code: 'MYSQL_1054',
+    pattern: /\b(?:Error\s*code\s*:?\s*|errno\s*:?\s*|ERROR\s+)1054\b|Unknown column\s+['"`][^'"`]+['"`]/i,
+    reason: 'MySQL/TiDB Error 1054: Unknown column referenced in SQL migration.',
+  },
+  {
+    code: 'MYSQL_1072',
+    pattern: /\b(?:Error\s*code\s*:?\s*|errno\s*:?\s*|ERROR\s+)1072\b|Key column\s+['"`][^'"`]+['"`]\s+doesn't exist in table/i,
+    reason: 'MySQL/TiDB Error 1072: Index references a column that does not yet exist in the table.',
+  },
 ];
 
 const TRANSIENT_RULES: PatternRule[] = [
@@ -180,8 +197,8 @@ const TRANSIENT_RULES: PatternRule[] = [
   {
     code: 'NETWORK_ERROR',
     pattern:
-      /\b(?:ECONNREFUSED|ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|EPIPE|EHOSTUNREACH|ENETUNREACH)\b|Can't connect to MySQL server|Lost connection to MySQL server|MySQL server has gone away|Too many connections|Connection timed out/i,
-    reason: 'Transient network or MySQL connectivity interruption.',
+      /\b(?:ECONNREFUSED|ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|EPIPE|EHOSTUNREACH|ENETUNREACH)\b|Can't connect to MySQL server|Lost connection to MySQL server|MySQL server has gone away|Too many connections|Connection timed out|region is unavailable|TiKV server timeout|TLS handshake/i,
+    reason: 'Transient network, TLS handshake, or TiDB Cloud Starter cold-wake interruption.',
   },
 ];
 

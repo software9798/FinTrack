@@ -36,29 +36,48 @@ test('parseMysqlDatabaseUrl normalizes common MySQL scheme aliases to mysql://',
   );
 });
 
-test('parseMysqlDatabaseUrl supports Oracle Cloud MySQL HeatWave URLs, URL-encoded credentials, strict TLS, CA certs, and pool defaults', () => {
-  const oracleUri =
-    'mysql://fintrack_app:P%40ss%23w0rd%21@mysql-nlb.sub123.vcn456.oraclevcn.com:3306/fintrack_prod?ssl-mode=VERIFY_IDENTITY';
-  const parsedOracle = parseMysqlDatabaseUrl(oracleUri, {
-    caCertPath: '/etc/secrets/oracle-mysql-ca.pem',
+test('parseMysqlDatabaseUrl supports TiDB Cloud Starter URLs with strict TLS, automatic system CA trust bundle, and Render pool defaults', () => {
+  const tidbUri =
+    'mysql://2abcXYZ.fintrack_app:P%40ss%23w0rd%21@gateway01.us-west-2.prod.aws.tidbcloud.com:4000/fintrack_db?sslaccept=strict';
+  const parsedTidb = parseMysqlDatabaseUrl(tidbUri, {
     connectionLimit: 5,
+    systemCaFallbackPath: '/etc/ssl/certs/ca-certificates.crt',
   });
 
-  assert.equal(parsedOracle.configured, true);
-  assert.equal(parsedOracle.providerHint, 'oracle-mysql-heatwave');
-  assert.equal(parsedOracle.databaseName, 'fintrack_prod');
-  assert.equal(parsedOracle.tlsEnabled, true);
-  assert.equal(parsedOracle.caConfigured, true);
-  assert.ok(parsedOracle.url?.includes('P%40ss%23w0rd%21'));
-  assert.ok(parsedOracle.url?.includes('sslaccept=strict'));
-  assert.ok(parsedOracle.url?.includes('sslcert=%2Fetc%2Fsecrets%2Foracle-mysql-ca.pem'));
-  assert.ok(parsedOracle.url?.includes('connection_limit=5'));
-  assert.ok(parsedOracle.url?.includes('pool_timeout=20'));
-  assert.ok(parsedOracle.url?.includes('connect_timeout=15'));
-  assert.equal(parsedOracle.url?.includes('ssl-mode='), false);
+  assert.equal(parsedTidb.configured, true);
+  assert.equal(parsedTidb.providerHint, 'tidb-cloud');
+  assert.equal(parsedTidb.databaseName, 'fintrack_db');
+  assert.equal(parsedTidb.tlsEnabled, true);
+  assert.equal(parsedTidb.caConfigured, true);
+  assert.ok(parsedTidb.url?.includes('P%40ss%23w0rd%21'));
+  assert.ok(parsedTidb.url?.includes('sslaccept=strict'));
+  assert.ok(parsedTidb.url?.includes('sslcert=%2Fetc%2Fssl%2Fcerts%2Fca-certificates.crt'));
+  assert.ok(parsedTidb.url?.includes('connection_limit=5'));
+  assert.ok(parsedTidb.url?.includes('pool_timeout=20'));
+  assert.ok(parsedTidb.url?.includes('connect_timeout=15'));
+
+  // Translates TiDB Cloud mysql2-style `?ssl={"rejectUnauthorized":true}` cleanly to Prisma strict TLS
+  const tidbMysql2Uri =
+    'mysql://2abcXYZ.root:secret123@gateway01.ap-southeast-1.prod.aws.tidbcloud.com:4000/fintrack_db?ssl=%7B%22rejectUnauthorized%22%3Atrue%7D';
+  const parsedMysql2 = parseMysqlDatabaseUrl(tidbMysql2Uri, {
+    systemCaFallbackPath: '/etc/ssl/certs/ca-certificates.crt',
+  });
+  assert.equal(parsedMysql2.configured, true);
+  assert.equal(parsedMysql2.providerHint, 'tidb-cloud');
+  assert.equal(parsedMysql2.tlsEnabled, true);
+  assert.equal(parsedMysql2.caConfigured, true);
+  assert.ok(parsedMysql2.url?.includes('sslaccept=strict'));
+  assert.equal(parsedMysql2.url?.includes('ssl='), false);
+
+  // Supports explicit custom CA override (e.g. TiDB Cloud Dedicated)
+  const withCustomCa = parseMysqlDatabaseUrl(tidbUri, {
+    caCertPath: '/etc/secrets/tidb-ca.pem',
+  });
+  assert.equal(withCustomCa.caConfigured, true);
+  assert.ok(withCustomCa.url?.includes('sslcert=%2Fetc%2Fsecrets%2Ftidb-ca.pem'));
 });
 
-test('parseMysqlDatabaseUrl preserves optional Aiven MySQL 8 compatibility and materializes inline/base64 PEM CA certs', () => {
+test('parseMysqlDatabaseUrl retains compatibility with external MySQL providers and materializes inline/base64 PEM CA certs', () => {
   const aivenUri =
     'mysql://avnadmin:secretpass@mysql-fintrack-demo.aivencloud.com:21850/defaultdb?ssl-mode=REQUIRED';
   const parsedAiven = parseMysqlDatabaseUrl(aivenUri);
@@ -84,23 +103,36 @@ test('parseMysqlDatabaseUrl preserves optional Aiven MySQL 8 compatibility and m
 
 test('parseMysqlDatabaseUrl strictly prohibits disabling TLS certificate validation', () => {
   const withDisabledFlag = parseMysqlDatabaseUrl(
-    'mysql://fintrack_app:secret@db.oraclecloud.com:3306/fintrack_db?ssl-mode=REQUIRED',
+    'mysql://2abcXYZ.root:secret@gateway01.us-west-2.prod.aws.tidbcloud.com:4000/fintrack_db?sslaccept=strict',
     { rejectUnauthorized: false }
   );
   assert.equal(withDisabledFlag.configured, false);
   assert.match(withDisabledFlag.invalidReason ?? '', /prohibited|strict TLS/i);
 
   const withAcceptInvalid = parseMysqlDatabaseUrl(
-    'mysql://fintrack_app:secret@db.oraclecloud.com:3306/fintrack_db?sslaccept=accept_invalid_certs'
+    'mysql://2abcXYZ.root:secret@gateway01.us-west-2.prod.aws.tidbcloud.com:4000/fintrack_db?sslaccept=accept_invalid_certs'
   );
   assert.equal(withAcceptInvalid.configured, false);
   assert.match(withAcceptInvalid.invalidReason ?? '', /accept_invalid_certs/i);
 
   const withSslDisabled = parseMysqlDatabaseUrl(
-    'mysql://fintrack_app:secret@db.oraclecloud.com:3306/fintrack_db?ssl-mode=DISABLED'
+    'mysql://2abcXYZ.root:secret@gateway01.us-west-2.prod.aws.tidbcloud.com:4000/fintrack_db?ssl-mode=DISABLED'
   );
   assert.equal(withSslDisabled.configured, false);
   assert.match(withSslDisabled.invalidReason ?? '', /Disabling TLS/i);
+
+  const withRejectUnauthorizedFalseParam = parseMysqlDatabaseUrl(
+    'mysql://2abcXYZ.root:secret@gateway01.us-west-2.prod.aws.tidbcloud.com:4000/fintrack_db?ssl=%7B%22rejectUnauthorized%22%3Afalse%7D'
+  );
+  assert.equal(withRejectUnauthorizedFalseParam.configured, false);
+  assert.match(withRejectUnauthorizedFalseParam.invalidReason ?? '', /rejectUnauthorized|not permitted/i);
+
+  assert.equal(
+    parseMysqlDatabaseUrl(
+      'mysql://2abcXYZ.root:YOUR_TIDB_PASSWORD@gateway01.us-west-2.prod.aws.tidbcloud.com:4000/fintrack_db?sslaccept=strict'
+    ).configured,
+    false
+  );
 });
 
 test('loadServerEnv prioritizes Render PORT over API_PORT and normalizes CORS origins', () => {

@@ -29,7 +29,10 @@ function isTransientDatabaseError(err: unknown): boolean {
     msg.includes('econnrefused') ||
     msg.includes("can't reach database server") ||
     msg.includes('server has closed the connection') ||
-    msg.includes('connection pool')
+    msg.includes('lost connection') ||
+    msg.includes('connection pool') ||
+    msg.includes('region is unavailable') ||
+    msg.includes('tikv server timeout')
   );
 }
 
@@ -39,7 +42,7 @@ async function sleep(ms: number): Promise<void> {
 
 /**
  * Runs a read/connect operation with bounded exponential backoff retries for transient
- * network blips during Render cold starts or Oracle Cloud NLB handshakes.
+ * network blips during Render cold starts or TiDB Cloud Starter auto-wake handshakes.
  */
 export async function withDatabaseRetry<T>(
   operation: () => Promise<T>,
@@ -65,7 +68,7 @@ export async function withDatabaseRetry<T>(
 }
 
 /**
- * Lazily returns a singleton PrismaClient connected to MySQL (Oracle HeatWave / MySQL 8.x).
+ * Lazily returns a singleton PrismaClient connected to TiDB Cloud Starter (MySQL 8.0-compatible) / MySQL 8.x.
  * Throws a structured 503 ServiceUnavailableError if DATABASE_URL is missing or invalid.
  */
 export function getPrismaClient(): PrismaClient {
