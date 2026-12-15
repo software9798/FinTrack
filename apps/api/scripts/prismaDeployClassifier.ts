@@ -150,6 +150,14 @@ const PERMANENT_RULES: PatternRule[] = [
     reason: 'MySQL Error 3780: Referencing and referenced foreign key column types are incompatible.',
   },
   {
+    code: 'TIDB_COMMON_HANDLE',
+    pattern: /not supported in CommonHandle/i,
+    reason:
+      'TiDB storage engine rejected a CommonHandle clustered-index scan (typically mocktikv reading Prisma `_prisma_migrations` with VARCHAR(36) primary key).',
+    guidance:
+      'Use a real TiDB + TiKV + PD cluster (--store=tikv) or TiDB Cloud Starter instead of the legacy mocktikv storage engine. Do not weaken clustered-index settings or delete `_prisma_migrations`.',
+  },
+  {
     code: 'TIDB_8200',
     pattern: /\b(?:Error\s*code\s*:?\s*|errno\s*:?\s*|ERROR\s+)8200\b|Unsupported multi schema change|Unsupported modify column|Unsupported DDL/i,
     reason: 'TiDB Error 8200: Unsupported DDL or multi-schema change statement.',

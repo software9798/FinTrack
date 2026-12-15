@@ -605,6 +605,10 @@ test('classifyPrismaMigrateFailure fails fast on permanent Prisma & MySQL migrat
     ['ERROR 1553 (HY000): Cannot drop index \'x\': needed in a foreign key constraint', 'MYSQL_1553'],
     ['ERROR 3750 (HY000): Unable to create or change a table without a primary key', 'MYSQL_3750'],
     ['ERROR 8200 (HY000): Unsupported multi schema change', 'TIDB_8200'],
+    [
+      'Error: not supported in CommonHandle\n   0: schema_core::state::ApplyMigrations',
+      'TIDB_COMMON_HANDLE',
+    ],
     ['ERROR 1054 (42S22): Unknown column \'contact_email\' in \'businesses\'', 'MYSQL_1054'],
     ['ERROR 1072 (42000): Key column \'entry_type\' doesn\'t exist in table', 'MYSQL_1072'],
     ['Error: P1000: Authentication failed against database server', 'P1000'],
@@ -628,6 +632,37 @@ test('classifyPrismaMigrateFailure fails fast on permanent Prisma & MySQL migrat
   const unknown = classifyPrismaMigrateFailure('Unexpected exit without known Prisma code');
   assert.equal(unknown.retryable, false);
   assert.equal(unknown.category, 'unknown');
+});
+
+test('GitHub Actions TiDB CI workflow runs real pinned TiDB + TiKV + PD (--store=tikv) to support Prisma CommonHandle _prisma_migrations scans', () => {
+  const ciPath = path.resolve(process.cwd(), '.github/workflows/ci.yml');
+  const ciYaml = fs.readFileSync(ciPath, 'utf8');
+
+  // Extract tidb-migration-check job section
+  const tidbSectionMatch = ciYaml.match(/  tidb-migration-check:[\s\S]*?(?=\n  [a-z0-9_-]+:|\s*$)/);
+  assert.ok(tidbSectionMatch, 'Expected tidb-migration-check job in .github/workflows/ci.yml');
+  const tidbJob = tidbSectionMatch[0];
+
+  // Must use pinned real PD + TiKV + TiDB v8.5.4 images and --store=tikv (never mocktikv or :latest)
+  assert.match(tidbJob, /PD_IMAGE:\s*pingcap\/pd:v8\.5\.4/);
+  assert.match(tidbJob, /TIKV_IMAGE:\s*pingcap\/tikv:v8\.5\.4/);
+  assert.match(tidbJob, /TIDB_IMAGE:\s*pingcap\/tidb:v8\.5\.4/);
+  assert.match(tidbJob, /--store=tikv/);
+  assert.doesNotMatch(tidbJob, /--store=mocktikv/);
+  assert.doesNotMatch(tidbJob, /pingcap\/tidb:latest/);
+
+  // Must NOT disable clustered indexes or bypass/suppress failures
+  assert.doesNotMatch(tidbJob, /tidb_enable_clustered_index\s*=\s*(?:0|OFF)/i);
+  assert.doesNotMatch(tidbJob, /continue-on-error:\s*true/);
+
+  // Must verify SELECT 1 readiness, inspect _prisma_migrations DDL & rows, run db:deploy twice, and check zero drift
+  assert.match(tidbJob, /SELECT 1;/);
+  assert.match(tidbJob, /SHOW CREATE TABLE _prisma_migrations/);
+  assert.match(tidbJob, /FROM _prisma_migrations/);
+  const deployMatches = tidbJob.match(/run:\s*npm run db:deploy/g) || [];
+  assert.equal(deployMatches.length, 2, 'Expected exactly two npm run db:deploy runs for idempotency verification');
+  assert.match(tidbJob, /prisma migrate status/);
+  assert.match(tidbJob, /prisma migrate diff --from-url "\$DATABASE_URL" --to-schema-datamodel apps\/api\/prisma\/schema\.prisma --exit-code/);
 });
 
 test('classifyPrismaMigrateFailure retries genuine transient database connectivity errors', () => {

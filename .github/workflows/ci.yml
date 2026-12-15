@@ -133,11 +133,18 @@ jobs:
     name: Isolated TiDB Migration Verification
     runs-on: ubuntu-latest
     env:
+      TIDB_VERSION: v8.5.4
+      PD_IMAGE: pingcap/pd:v8.5.4
+      TIKV_IMAGE: pingcap/tikv:v8.5.4
       TIDB_IMAGE: pingcap/tidb:v8.5.4
-      TIDB_CONTAINER_NAME: tidb-ci
+      TIDB_NETWORK: fintrack-tidb-ci-net
+      PD_CONTAINER: tidb-ci-pd
+      TIKV_CONTAINER: tidb-ci-tikv
+      TIDB_CONTAINER: tidb-ci-server
       TIDB_HOST: 127.0.0.1
       TIDB_PORT: "4000"
       TIDB_STATUS_PORT: "10080"
+      PD_PORT: "2379"
       TIDB_DATABASE: fintrack_ci_db
     steps:
       - name: Checkout repository
@@ -160,49 +167,127 @@ jobs:
           fi
           mysql --version
 
-      - name: Start pinned standalone TiDB container (0.0.0.0:4000)
+      - name: Start isolated real TiDB + TiKV + PD v8.5.4 cluster
         run: |
-          docker rm -f "$TIDB_CONTAINER_NAME" >/dev/null 2>&1 || true
+          # Clean any prior containers/network and prepare single-node CI configs sized for GitHub hosted runners.
+          # Real TiKV (instead of mocktikv) is required for native CommonHandle clustered-index support on
+          # Prisma's `_prisma_migrations` table (`id VARCHAR(36) PRIMARY KEY`).
+          docker rm -f "$TIDB_CONTAINER" "$TIKV_CONTAINER" "$PD_CONTAINER" >/dev/null 2>&1 || true
+          docker network rm "$TIDB_NETWORK" >/dev/null 2>&1 || true
+          docker network create "$TIDB_NETWORK"
+
+          CONFIG_DIR="${RUNNER_TEMP}/tidb-ci-config"
+          mkdir -p "$CONFIG_DIR"
+
+          cat > "${CONFIG_DIR}/pd.toml" <<'EOF'
+          [replication]
+          max-replicas = 1
+          EOF
+
+          cat > "${CONFIG_DIR}/tikv.toml" <<'EOF'
+          [storage]
+          reserve-space = "0MB"
+
+          [storage.block-cache]
+          capacity = "256MB"
+          EOF
+
+          chmod 644 "${CONFIG_DIR}/pd.toml" "${CONFIG_DIR}/tikv.toml"
+
+          docker pull "$PD_IMAGE"
+          docker pull "$TIKV_IMAGE"
           docker pull "$TIDB_IMAGE"
 
-          start_tidb() {
-            local store_engine="$1"
-            echo "Starting $TIDB_IMAGE with --store=${store_engine} on 0.0.0.0:${TIDB_PORT}..."
-            docker run -d \
-              --name "$TIDB_CONTAINER_NAME" \
-              -p "${TIDB_PORT}:4000" \
-              -p "${TIDB_STATUS_PORT}:10080" \
-              "$TIDB_IMAGE" \
-              --store="${store_engine}" \
-              --path=/tmp/tidb \
-              --host=0.0.0.0 \
-              -P 4000 \
-              --status=10080
-          }
+          echo "Starting PD ($PD_IMAGE)..."
+          docker run -d \
+            --name "$PD_CONTAINER" \
+            --network "$TIDB_NETWORK" \
+            --network-alias pd \
+            -p "${PD_PORT}:2379" \
+            -v "${CONFIG_DIR}/pd.toml:/etc/pd/pd.toml:ro" \
+            "$PD_IMAGE" \
+            --name=pd \
+            --data-dir=/tmp/pd \
+            --client-urls=http://0.0.0.0:2379 \
+            --peer-urls=http://0.0.0.0:2380 \
+            --advertise-client-urls=http://pd:2379 \
+            --advertise-peer-urls=http://pd:2380 \
+            --initial-cluster=pd=http://pd:2380 \
+            --config=/etc/pd/pd.toml
 
-          # Prefer mocktikv for isolated standalone CI testing; fall back to unistore only if
-          # this pinned v8.5.x binary explicitly rejects mocktikv during startup.
-          start_tidb "mocktikv"
-          sleep 3
-
-          RUNNING=$(docker inspect -f '{{.State.Running}}' "$TIDB_CONTAINER_NAME" 2>/dev/null || echo "false")
-          if [ "$RUNNING" != "true" ]; then
-            STARTUP_LOGS=$(docker logs "$TIDB_CONTAINER_NAME" 2>&1 || true)
-            echo "TiDB exited during --store=mocktikv startup:"
-            echo "$STARTUP_LOGS"
-            if echo "$STARTUP_LOGS" | grep -qiE 'unknown store|invalid store|unsupported.*store|mocktikv'; then
-              echo "Falling back to built-in standalone --store=unistore storage engine..."
-              docker rm -f "$TIDB_CONTAINER_NAME" >/dev/null 2>&1 || true
-              start_tidb "unistore"
-              sleep 3
-            else
-              docker ps -a --filter "name=${TIDB_CONTAINER_NAME}"
+          PD_READY=0
+          for i in $(seq 1 30); do
+            if [ "$(docker inspect -f '{{.State.Running}}' "$PD_CONTAINER" 2>/dev/null || echo false)" != "true" ]; then
+              echo "::error::PD container exited unexpectedly."
+              docker logs --tail 200 "$PD_CONTAINER" || true
               exit 1
             fi
+            if curl -fsS -m 3 "http://${TIDB_HOST}:${PD_PORT}/pd/api/v1/health" >/dev/null 2>&1; then
+              echo "PD is healthy on ${TIDB_HOST}:${PD_PORT} (attempt ${i}/30)."
+              PD_READY=1
+              break
+            fi
+            sleep 2
+          done
+          if [ "$PD_READY" -ne 1 ]; then
+            echo "::error::PD did not become healthy in time."
+            docker logs --tail 200 "$PD_CONTAINER" || true
+            exit 1
           fi
 
-          docker ps -a --filter "name=${TIDB_CONTAINER_NAME}"
-          docker port "$TIDB_CONTAINER_NAME"
+          echo "Starting TiKV ($TIKV_IMAGE)..."
+          docker run -d \
+            --name "$TIKV_CONTAINER" \
+            --network "$TIDB_NETWORK" \
+            --network-alias tikv \
+            -v "${CONFIG_DIR}/tikv.toml:/etc/tikv/tikv.toml:ro" \
+            "$TIKV_IMAGE" \
+            --addr=0.0.0.0:20160 \
+            --advertise-addr=tikv:20160 \
+            --status-addr=0.0.0.0:20180 \
+            --data-dir=/tmp/tikv \
+            --pd=pd:2379 \
+            --config=/etc/tikv/tikv.toml
+
+          TIKV_READY=0
+          for i in $(seq 1 45); do
+            if [ "$(docker inspect -f '{{.State.Running}}' "$TIKV_CONTAINER" 2>/dev/null || echo false)" != "true" ]; then
+              echo "::error::TiKV container exited unexpectedly."
+              docker logs --tail 200 "$TIKV_CONTAINER" || true
+              exit 1
+            fi
+            STORES_JSON=$(curl -fsS -m 3 "http://${TIDB_HOST}:${PD_PORT}/pd/api/v1/stores" 2>/dev/null || true)
+            if echo "$STORES_JSON" | grep -q '"state_name":[[:space:]]*"Up"'; then
+              echo "TiKV registered with PD and is Up (attempt ${i}/45)."
+              TIKV_READY=1
+              break
+            fi
+            sleep 2
+          done
+          if [ "$TIKV_READY" -ne 1 ]; then
+            echo "::error::TiKV did not register as Up with PD in time."
+            echo "PD stores response: $STORES_JSON"
+            docker logs --tail 200 "$TIKV_CONTAINER" || true
+            exit 1
+          fi
+
+          echo "Starting TiDB ($TIDB_IMAGE) with --store=tikv --path=pd:2379..."
+          docker run -d \
+            --name "$TIDB_CONTAINER" \
+            --network "$TIDB_NETWORK" \
+            --network-alias tidb \
+            -p "${TIDB_PORT}:4000" \
+            -p "${TIDB_STATUS_PORT}:10080" \
+            "$TIDB_IMAGE" \
+            --store=tikv \
+            --path=pd:2379 \
+            --host=0.0.0.0 \
+            -P 4000 \
+            --status-host=0.0.0.0 \
+            --status=10080
+
+          docker ps -a --filter "network=${TIDB_NETWORK}"
+          docker port "$TIDB_CONTAINER"
 
       - name: Wait for TiDB SQL readiness (SELECT 1, up to 180s)
         run: |
@@ -222,12 +307,13 @@ jobs:
           LAST_SQL_ERR=""
 
           for attempt in $(seq 1 "$MAX_ATTEMPTS"); do
-            RUNNING=$(docker inspect -f '{{.State.Running}}' "$TIDB_CONTAINER_NAME" 2>/dev/null || echo "false")
-            if [ "$RUNNING" != "true" ]; then
-              LAST_SQL_ERR="TiDB container '${TIDB_CONTAINER_NAME}' is no longer running."
-              echo "::error::${LAST_SQL_ERR}"
-              break
-            fi
+            for cname in "$PD_CONTAINER" "$TIKV_CONTAINER" "$TIDB_CONTAINER"; do
+              if [ "$(docker inspect -f '{{.State.Running}}' "$cname" 2>/dev/null || echo false)" != "true" ]; then
+                LAST_SQL_ERR="Container '${cname}' is no longer running."
+                echo "::error::${LAST_SQL_ERR}"
+                break 2
+              fi
+            done
 
             set +e
             SQL_OUT=$(mysql --protocol=TCP -h "$TIDB_HOST" -P "$TIDB_PORT" -u root ${MYSQL_SSL_FLAG} --connect-timeout=5 -N -B -e "SELECT 1;" 2>&1)
@@ -249,18 +335,15 @@ jobs:
             echo "::error::TiDB SQL endpoint at ${TIDB_HOST}:${TIDB_PORT} failed readiness verification."
             echo "=== Last SQL Client Error ==="
             echo "$LAST_SQL_ERR"
-            echo "=== Docker Container Status ==="
-            docker ps -a --filter "name=${TIDB_CONTAINER_NAME}" || true
-            docker inspect --format 'Status={{.State.Status}} Running={{.State.Running}} ExitCode={{.State.ExitCode}} Error={{.State.Error}} Ports={{json .NetworkSettings.Ports}}' "$TIDB_CONTAINER_NAME" || true
-            echo "=== Docker Published Ports ==="
-            docker port "$TIDB_CONTAINER_NAME" || true
+            echo "=== Docker Cluster Container Status ==="
+            docker ps -a --filter "network=${TIDB_NETWORK}" || true
+            echo "=== TiDB Published Ports ==="
+            docker port "$TIDB_CONTAINER" || true
             echo "=== Host Listening Port Diagnostics ==="
             ss -tlnp 2>/dev/null || netstat -tlnp 2>/dev/null || true
             echo "=== TiDB HTTP Status Probe (port ${TIDB_STATUS_PORT}) ==="
             curl -sS -m 3 "http://${TIDB_HOST}:${TIDB_STATUS_PORT}/status" || true
             echo ""
-            echo "=== TiDB Container Startup Logs (tail 200) ==="
-            docker logs --tail 200 "$TIDB_CONTAINER_NAME" || true
             exit 1
           fi
 
@@ -273,7 +356,7 @@ jobs:
             MYSQL_SSL_FLAG="--skip-ssl"
           fi
           mysql --protocol=TCP -h "$TIDB_HOST" -P "$TIDB_PORT" -u root ${MYSQL_SSL_FLAG} \
-            -e "SELECT VERSION() AS tidb_version; SHOW VARIABLES LIKE 'tidb_enable_foreign_key'; CREATE DATABASE IF NOT EXISTS ${TIDB_DATABASE} CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci; SHOW DATABASES;"
+            -e "SELECT VERSION() AS tidb_version; SHOW VARIABLES LIKE 'tidb_enable_clustered_index'; SHOW VARIABLES LIKE 'tidb_enable_foreign_key'; CREATE DATABASE IF NOT EXISTS ${TIDB_DATABASE} CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci; SHOW DATABASES;"
 
       - name: Generate and validate Prisma client & schema
         env:
@@ -286,11 +369,63 @@ jobs:
           RUN_MIGRATIONS_ON_START: "true"
         run: npm run db:deploy
 
+      - name: Inspect _prisma_migrations CommonHandle table and record checksums after initial deploy
+        run: |
+          MYSQL_SSL_FLAG=""
+          if mysql --help 2>&1 | grep -q -- '--ssl-mode'; then
+            MYSQL_SSL_FLAG="--ssl-mode=DISABLED"
+          elif mysql --help 2>&1 | grep -q -- '--skip-ssl'; then
+            MYSQL_SSL_FLAG="--skip-ssl"
+          fi
+
+          echo "=== SHOW CREATE TABLE _prisma_migrations ==="
+          mysql --protocol=TCP -h "$TIDB_HOST" -P "$TIDB_PORT" -u root ${MYSQL_SSL_FLAG} "$TIDB_DATABASE" \
+            -e "SHOW CREATE TABLE _prisma_migrations\G"
+
+          echo "=== _prisma_migrations rows after 1st deploy ==="
+          mysql --protocol=TCP -h "$TIDB_HOST" -P "$TIDB_PORT" -u root ${MYSQL_SSL_FLAG} "$TIDB_DATABASE" \
+            -e "SELECT id, migration_name, checksum, applied_steps_count, finished_at, rolled_back_at FROM _prisma_migrations ORDER BY started_at, migration_name;"
+
+          EXPECTED_COUNT=$(find apps/api/prisma/migrations -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')
+          FIRST_COUNT=$(mysql --protocol=TCP -h "$TIDB_HOST" -P "$TIDB_PORT" -u root ${MYSQL_SSL_FLAG} "$TIDB_DATABASE" -N -B \
+            -e "SELECT COUNT(*) FROM _prisma_migrations WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL;")
+          FAILED_COUNT=$(mysql --protocol=TCP -h "$TIDB_HOST" -P "$TIDB_PORT" -u root ${MYSQL_SSL_FLAG} "$TIDB_DATABASE" -N -B \
+            -e "SELECT COUNT(*) FROM _prisma_migrations WHERE finished_at IS NULL OR rolled_back_at IS NOT NULL;")
+
+          echo "Expected migrations: ${EXPECTED_COUNT}, Applied: ${FIRST_COUNT}, Failed/Rolled-back: ${FAILED_COUNT}"
+          if [ "$FIRST_COUNT" != "$EXPECTED_COUNT" ] || [ "$FAILED_COUNT" != "0" ]; then
+            echo "::error::Unexpected _prisma_migrations state after initial deploy."
+            exit 1
+          fi
+
+          mysql --protocol=TCP -h "$TIDB_HOST" -P "$TIDB_PORT" -u root ${MYSQL_SSL_FLAG} "$TIDB_DATABASE" -N -B \
+            -e "SELECT migration_name, checksum, applied_steps_count FROM _prisma_migrations ORDER BY migration_name;" \
+            > "${RUNNER_TEMP}/tidb_migrations_run1.tsv"
+
       - name: Re-run Prisma migrations against isolated TiDB to verify idempotency
         env:
           DATABASE_URL: mysql://root@127.0.0.1:4000/fintrack_ci_db
           RUN_MIGRATIONS_ON_START: "true"
         run: npm run db:deploy
+
+      - name: Verify _prisma_migrations history and checksums unchanged after second deploy
+        run: |
+          MYSQL_SSL_FLAG=""
+          if mysql --help 2>&1 | grep -q -- '--ssl-mode'; then
+            MYSQL_SSL_FLAG="--ssl-mode=DISABLED"
+          elif mysql --help 2>&1 | grep -q -- '--skip-ssl'; then
+            MYSQL_SSL_FLAG="--skip-ssl"
+          fi
+
+          mysql --protocol=TCP -h "$TIDB_HOST" -P "$TIDB_PORT" -u root ${MYSQL_SSL_FLAG} "$TIDB_DATABASE" -N -B \
+            -e "SELECT migration_name, checksum, applied_steps_count FROM _prisma_migrations ORDER BY migration_name;" \
+            > "${RUNNER_TEMP}/tidb_migrations_run2.tsv"
+
+          if ! diff -u "${RUNNER_TEMP}/tidb_migrations_run1.tsv" "${RUNNER_TEMP}/tidb_migrations_run2.tsv"; then
+            echo "::error::_prisma_migrations changed or duplicated rows during second idempotent deploy!"
+            exit 1
+          fi
+          echo "Verified: _prisma_migrations history, row count, and checksums are 100% identical across both runs."
 
       - name: Verify Prisma migration status on TiDB is clean
         env:
@@ -307,18 +442,25 @@ jobs:
             exit 1
           fi
 
-      - name: Dump TiDB container diagnostics on failure
+      - name: Dump TiDB, TiKV, and PD diagnostics on failure
         if: failure()
         run: |
-          echo "=== TiDB Container Status ==="
-          docker ps -a --filter "name=${TIDB_CONTAINER_NAME}" || true
-          docker port "$TIDB_CONTAINER_NAME" || true
-          echo "=== TiDB Container Logs (tail 200) ==="
-          docker logs --tail 200 "$TIDB_CONTAINER_NAME" || true
+          echo "=== Cluster Container Status ==="
+          docker ps -a --filter "network=${TIDB_NETWORK}" || true
+          echo "=== TiDB Published Ports ==="
+          docker port "$TIDB_CONTAINER" || true
+          echo "=== TiDB Server Logs (tail 200) ==="
+          docker logs --tail 200 "$TIDB_CONTAINER" || true
+          echo "=== TiKV Logs (tail 200) ==="
+          docker logs --tail 200 "$TIKV_CONTAINER" || true
+          echo "=== PD Logs (tail 200) ==="
+          docker logs --tail 200 "$PD_CONTAINER" || true
 
-      - name: Stop and remove TiDB CI container
+      - name: Stop and remove TiDB, TiKV, and PD CI containers
         if: always()
-        run: docker rm -f "$TIDB_CONTAINER_NAME" >/dev/null 2>&1 || true
+        run: |
+          docker rm -f "$TIDB_CONTAINER" "$TIKV_CONTAINER" "$PD_CONTAINER" >/dev/null 2>&1 || true
+          docker network rm "$TIDB_NETWORK" >/dev/null 2>&1 || true
 
   python-ai-analytics:
     name: Python FastAPI Analytics (Syntax, Unit Tests & Docker Build)
