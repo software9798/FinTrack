@@ -1041,6 +1041,7 @@ test('Business Finance Modules 1–12: multi-company isolation, payment-backed i
   assert.equal(crossEditCustomer.status, 404);
 
   // 6. Modules 6 & 7: Multi-line Invoice -> Block direct PAID -> Partial Payment -> Block Overpayment -> Final Payment -> Block Duplicate
+  const futureDueDate = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
   const invRes = await httpJson(baseUrl, 'POST', '/api/v1/invoices', {
     cookie: ownerCookie,
     workspaceId: wsA,
@@ -1048,7 +1049,7 @@ test('Business Finance Modules 1–12: multi-company isolation, payment-backed i
       customerId: custAId,
       invoiceNumber: 'INV-2026-01',
       issueDate: '2026-11-15',
-      dueDate: '2026-12-15',
+      dueDate: futureDueDate,
       discountTotal: 4000,
       items: [
         {

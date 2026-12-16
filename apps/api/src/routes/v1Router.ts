@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { checkDatabaseHealth } from '../config/database';
+import { getGeminiHealthStatus } from '../services/geminiClient';
 import { getDocumentStorageStatus } from '../services/privateDocumentStorage';
 import * as aiCtrl from '../controllers/aiIntelligenceController';
 import * as authWorkspaceCtrl from '../controllers/authWorkspaceController';
@@ -107,12 +108,14 @@ v1Router.get(
   asyncHandler(async (_req, res) => {
     const db = await checkDatabaseHealth();
     const storage = getDocumentStorageStatus();
+    const gemini = getGeminiHealthStatus();
     sendSuccess(res, {
       service: 'fintrack-api',
       version: 'v1',
       status: 'ok',
       database: db,
       storage,
+      gemini,
       auth: {
         passwordHashing: 'argon2id',
         sessionTransport: 'httpOnly-cookie+bearer',
@@ -151,6 +154,7 @@ v1Router.get(
   asyncHandler(async (_req, res) => {
     const db = await checkDatabaseHealth({ retries: 2 });
     const storage = getDocumentStorageStatus();
+    const gemini = getGeminiHealthStatus();
     const ready = db.connected && storage.configured;
     res.status(ready ? 200 : 503).json({
       success: ready,
@@ -160,6 +164,7 @@ v1Router.get(
         ready,
         database: db,
         storage,
+        gemini,
       },
       meta: {
         timestamp: new Date().toISOString(),
@@ -919,6 +924,12 @@ authDocumentsRouter.get(
   asyncHandler(documentCtrl.listAuthDocuments)
 );
 authDocumentsRouter.get('/:id', asyncHandler(documentCtrl.getAuthDocument));
+authDocumentsRouter.post(
+  '/:id/extract',
+  aiRateLimiter,
+  requireWorkspaceAccess([...ACCOUNTING_WRITE_ROLES]),
+  asyncHandler(documentCtrl.extractAuthDocument)
+);
 authDocumentsRouter.patch(
   '/:id',
   requireWorkspaceAccess([...ACCOUNTING_WRITE_ROLES]),

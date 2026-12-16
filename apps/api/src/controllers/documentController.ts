@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
 import multer from 'multer';
 import { getPrismaClient } from '../config/database';
+import { loadServerEnv } from '../config/env';
 import {
   assertValidReceiptStatusTransition,
   buildSafeContentDisposition,
@@ -15,6 +16,7 @@ import {
   type ReceiptProcessingStatus,
   type WorkspaceScopeValue,
 } from '../services/documentSecurity';
+import { resolveGeminiOcrTimeoutMs } from '../services/geminiClient';
 import {
   createWorkspaceDocumentRecord,
   getDocumentRecordByIdAndStorage,
@@ -30,6 +32,49 @@ import { extractReceiptWithGemini } from '../services/receiptScannerService';
 import { recordWorkspaceAuditEvent } from '../services/systemPersistenceService';
 import { sendSuccess } from '../utils/apiResponse';
 import { AppError, BadRequestError, ForbiddenError, NotFoundError } from '../utils/appError';
+
+function logDocumentEvent(
+  level: 'info' | 'warn' | 'error',
+  event: string,
+  fields: Record<string, string | number | boolean | undefined>
+): void {
+  // Never log signed tokens, signed URLs, API keys, credentials, or receipt contents
+  const payload = {
+    component: 'documents',
+    event,
+    timestamp: new Date().toISOString(),
+    ...fields,
+  };
+  const serialized = `[FinTrack:Documents] ${JSON.stringify(payload)}`;
+  if (level === 'error') {
+    console.error(serialized);
+  } else if (level === 'warn') {
+    console.warn(serialized);
+  } else {
+    console.info(serialized);
+  }
+}
+
+function buildSignedDocumentCsp(mimeType: AllowedDocumentMime): string {
+  const { corsAllowedOrigins } = loadServerEnv();
+  const safeOrigins = corsAllowedOrigins.filter((origin) =>
+    /^https?:\/\/[^\s;'"]+$/i.test(origin)
+  );
+  const frameAncestors = Array.from(new Set(["'self'", ...safeOrigins])).join(' ');
+
+  if (mimeType === 'application/pdf') {
+    // Compatible with native browser PDF viewers inside same-origin or allowlisted Vercel iframes
+    return `default-src 'self' blob: data:; object-src 'self' blob: data:; script-src 'none'; frame-ancestors ${frameAncestors}`;
+  }
+  return `default-src 'none'; img-src 'self' data: blob:; frame-ancestors ${frameAncestors}`;
+}
+
+function isStaleProcessingState(updatedAt: Date | string): boolean {
+  const updatedMs = typeof updatedAt === 'string' ? Date.parse(updatedAt) : updatedAt.getTime();
+  if (!Number.isFinite(updatedMs)) return true;
+  const staleThresholdMs = Math.max(60_000, resolveGeminiOcrTimeoutMs() + 5_000);
+  return Date.now() - updatedMs >= staleThresholdMs;
+}
 
 function parsePositiveBigInt(raw: string | undefined, label: string): bigint {
   const value = String(raw ?? '').trim();
@@ -342,6 +387,12 @@ export async function serveSignedDocument(req: Request, res: Response): Promise<
   try {
     buffer = await readPrivateFile(payload.storageKey);
   } catch (err) {
+    logDocumentEvent('error', 'signed_document.read_failed', {
+      documentId: payload.docId,
+      disposition: payload.disposition,
+      mimeType,
+      errorCode: err instanceof DocumentSecurityError ? err.code : 'STORAGE_READ_ERROR',
+    });
     mapSecurityError(err);
   }
 
@@ -351,10 +402,13 @@ export async function serveSignedDocument(req: Request, res: Response): Promise<
     'Content-Disposition',
     buildSafeContentDisposition(payload.disposition, fileName)
   );
+  res.setHeader('Accept-Ranges', 'none');
   res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
   res.setHeader('Cache-Control', 'private, no-store, max-age=0');
   res.setHeader('Pragma', 'no-cache');
-  res.setHeader('Content-Security-Policy', "default-src 'none'; frame-ancestors 'self'");
+  res.setHeader('Vary', 'Origin');
+  res.setHeader('Content-Security-Policy', buildSignedDocumentCsp(mimeType));
   res.status(200).send(buffer);
 }
 
@@ -597,10 +651,24 @@ export async function workspaceExtractDocument(req: Request, res: Response): Pro
     throw new NotFoundError('Document not found in the active workspace.');
   }
 
-  try {
-    assertValidReceiptStatusTransition(doc.status, 'PROCESSING');
-  } catch (err) {
-    mapSecurityError(err);
+  if (doc.status === 'PROCESSING') {
+    if (!isStaleProcessingState(doc.updatedAt)) {
+      throw new AppError(
+        409,
+        'DOCUMENT_PROCESSING',
+        'AI extraction is already in progress for this document. Please wait a moment for it to finish.'
+      );
+    }
+    logDocumentEvent('warn', 'document.stale_processing_recovered', {
+      documentId: docId,
+      mimeType: doc.mimeType,
+    });
+  } else {
+    try {
+      assertValidReceiptStatusTransition(doc.status, 'PROCESSING');
+    } catch (err) {
+      mapSecurityError(err);
+    }
   }
 
   await updateWorkspaceDocumentRecord(ctx.workspaceKey, docId, (existing) => ({
@@ -614,7 +682,26 @@ export async function workspaceExtractDocument(req: Request, res: Response): Pro
   try {
     buffer = await readPrivateFile(doc.storageKey);
   } catch (err) {
-    mapSecurityError(err);
+    const message =
+      err instanceof Error
+        ? err.message
+        : 'Unable to retrieve the stored document file for AI extraction.';
+    logDocumentEvent('error', 'document.extract.storage_read_failed', {
+      documentId: docId,
+      mimeType: doc.mimeType,
+      errorCode: err instanceof DocumentSecurityError ? err.code : 'STORAGE_READ_ERROR',
+    });
+    const failed = await updateWorkspaceDocumentRecord(ctx.workspaceKey, docId, (existing) => ({
+      ...existing,
+      status: 'FAILED',
+      processingError: message,
+      updatedAt: new Date().toISOString(),
+    }));
+    sendSuccess(res, {
+      document: decorateWorkspaceDoc(failed ?? doc),
+      extractionError: message,
+    });
+    return;
   }
 
   const availableCategories = parseAvailableCategories(req.body?.availableCategories);
@@ -725,6 +812,14 @@ export async function workspaceConfirmDocument(req: Request, res: Response): Pro
     throw new BadRequestError(
       'Document is still processing. Wait for extraction to complete before confirming.',
       'DOCUMENT_PROCESSING'
+    );
+  }
+
+  if (existing.status === 'CONFIRMED') {
+    throw new AppError(
+      409,
+      'DOCUMENT_ALREADY_CONFIRMED',
+      'This document has already been confirmed and posted to your ledger.'
     );
   }
 
@@ -1281,6 +1376,125 @@ export async function updateAuthDocumentReview(req: Request, res: Response): Pro
   sendSuccess(res, { document: serializePrismaDocument(updated, workspaceScope, ws.name) });
 }
 
+export async function extractAuthDocument(req: Request, res: Response): Promise<void> {
+  const ws = req.workspaceContext!;
+  const workspaceScope: WorkspaceScopeValue = ws.type === 'BUSINESS' ? 'business' : 'personal';
+  const docId = parsePositiveBigInt(req.params.id, 'documentId');
+
+  const existing = await getPrismaClient().receiptDocument.findFirst({
+    where: { id: docId, workspaceId: ws.id },
+  });
+  if (!existing) {
+    throw new NotFoundError('Document not found in this workspace.');
+  }
+
+  const currentStatus = existing.ocrStatus as ReceiptProcessingStatus;
+  if (currentStatus === 'PROCESSING') {
+    if (!isStaleProcessingState(existing.updatedAt)) {
+      throw new AppError(
+        409,
+        'DOCUMENT_PROCESSING',
+        'AI extraction is already in progress for this document. Please wait a moment for it to finish.'
+      );
+    }
+    logDocumentEvent('warn', 'auth_document.stale_processing_recovered', {
+      documentId: existing.id.toString(),
+      mimeType: existing.mimeType,
+    });
+  } else {
+    try {
+      assertValidReceiptStatusTransition(currentStatus, 'PROCESSING');
+    } catch (err) {
+      mapSecurityError(err);
+    }
+  }
+
+  await getPrismaClient().receiptDocument.update({
+    where: { id: existing.id },
+    data: { ocrStatus: 'PROCESSING', processingError: null },
+  });
+
+  let buffer: Buffer;
+  try {
+    buffer = await readPrivateFile(existing.storageUrl);
+  } catch (err) {
+    const message =
+      err instanceof Error
+        ? err.message
+        : 'Unable to retrieve the stored document file for AI extraction.';
+    logDocumentEvent('error', 'auth_document.extract.storage_read_failed', {
+      documentId: existing.id.toString(),
+      mimeType: existing.mimeType,
+      errorCode: err instanceof DocumentSecurityError ? err.code : 'STORAGE_READ_ERROR',
+    });
+    const failed = await getPrismaClient().receiptDocument.update({
+      where: { id: existing.id },
+      data: { ocrStatus: 'FAILED', processingError: message },
+    });
+    sendSuccess(res, {
+      document: serializePrismaDocument(failed, workspaceScope, ws.name),
+      extractionError: message,
+    });
+    return;
+  }
+
+  const categories = await getPrismaClient().category.findMany({
+    where: { workspaceId: ws.id, kind: 'EXPENSE' },
+    select: { name: true },
+  });
+
+  try {
+    const extraction = await extractReceiptWithGemini({
+      fileBuffer: buffer,
+      mimeType: existing.mimeType as AllowedDocumentMime,
+      fileName: existing.fileName,
+      activeWorkspaceScope: workspaceScope,
+      defaultCurrency: ws.currencyCode,
+      availableCategories: categories.map((c) => c.name),
+    });
+
+    const updated = await getPrismaClient().receiptDocument.update({
+      where: { id: existing.id },
+      data: {
+        ocrStatus: 'REVIEW_REQUIRED',
+        processingError: null,
+        documentKind: extraction.documentKind,
+        extractedVendor: extraction.merchantName,
+        extractedAmount: extraction.totalAmount,
+        extractedTaxAmount: extraction.taxAmount,
+        currencyCode: extraction.currency,
+        extractedDate: extraction.transactionDate
+          ? new Date(`${extraction.transactionDate}T00:00:00Z`)
+          : null,
+        invoiceNumber: extraction.invoiceNumber,
+        suggestedCategory: extraction.suggestedCategory,
+        suggestedWorkspaceScope: extraction.suggestedWorkspaceScope,
+        category: extraction.suggestedCategory,
+        extractionConfidence: extraction.confidence,
+        extractedJson: {
+          lineItems: extraction.lineItems,
+          summary: extraction.summary,
+        } as never,
+      },
+    });
+
+    sendSuccess(res, {
+      document: serializePrismaDocument(updated, workspaceScope, ws.name),
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Receipt extraction failed.';
+    const failed = await getPrismaClient().receiptDocument.update({
+      where: { id: existing.id },
+      data: { ocrStatus: 'FAILED', processingError: message },
+    });
+
+    sendSuccess(res, {
+      document: serializePrismaDocument(failed, workspaceScope, ws.name),
+      extractionError: message,
+    });
+  }
+}
+
 export async function confirmAuthDocument(req: Request, res: Response): Promise<void> {
   const ws = req.workspaceContext!;
   const workspaceScope: WorkspaceScopeValue = ws.type === 'BUSINESS' ? 'business' : 'personal';
@@ -1291,6 +1505,21 @@ export async function confirmAuthDocument(req: Request, res: Response): Promise<
   });
   if (!existing) {
     throw new NotFoundError('Document not found in this workspace.');
+  }
+
+  if (existing.ocrStatus === 'PROCESSING') {
+    throw new BadRequestError(
+      'Document is still processing. Wait for extraction to complete before confirming.',
+      'DOCUMENT_PROCESSING'
+    );
+  }
+
+  if (existing.ocrStatus === 'CONFIRMED' || existing.transactionId !== null) {
+    throw new AppError(
+      409,
+      'DOCUMENT_ALREADY_CONFIRMED',
+      'This document has already been confirmed and linked to a financial transaction.'
+    );
   }
 
   const body = req.body as {

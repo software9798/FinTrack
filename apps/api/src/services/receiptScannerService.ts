@@ -1,5 +1,6 @@
-import { Type, type Content, type Schema } from '@google/genai';
+import { ThinkingLevel, Type, type Content, type Schema } from '@google/genai';
 import {
+  ALLOWED_DOCUMENT_MIMES,
   normalizeSuggestedCategory,
   type AllowedDocumentMime,
   type DocumentKindValue,
@@ -8,6 +9,8 @@ import {
 import {
   GeminiServiceError,
   generateGeminiStructuredJsonWithRetry,
+  resolveGeminiModel,
+  resolveGeminiOcrTimeoutMs,
 } from './geminiClient';
 import type { ExtractedLineItem } from './privateDocumentStorage';
 
@@ -115,12 +118,32 @@ const RECEIPT_EXTRACTION_SCHEMA: Schema = {
   ],
 };
 
+function logOcrEvent(
+  level: 'info' | 'error',
+  event: string,
+  fields: Record<string, string | number | boolean | undefined>
+): void {
+  // Never log raw file bytes, merchant names, amounts, invoice numbers, or sensitive financial content
+  const payload = {
+    component: 'receipt_ocr',
+    event,
+    timestamp: new Date().toISOString(),
+    ...fields,
+  };
+  const serialized = `[FinTrack:OCR] ${JSON.stringify(payload)}`;
+  if (level === 'error') {
+    console.error(serialized);
+  } else {
+    console.info(serialized);
+  }
+}
+
 function sanitizeIsoDate(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
   if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
     const parsed = new Date(`${trimmed}T00:00:00Z`);
-    if (!Number.isNaN(parsed.getTime())) {
+    if (!Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === trimmed) {
       return trimmed;
     }
   }
@@ -128,8 +151,18 @@ function sanitizeIsoDate(raw: unknown): string | null {
 }
 
 function sanitizeMoney(raw: unknown): number | null {
-  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) return null;
-  return Math.round(raw * 100) / 100;
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw) || raw < 0) return null;
+    return Math.round(raw * 100) / 100;
+  }
+  if (typeof raw === 'string') {
+    const cleaned = raw.trim().replace(/[₹$€£,\s]/g, '');
+    if (!cleaned || !/^\d+(?:\.\d+)?$/.test(cleaned)) return null;
+    const parsed = Number(cleaned);
+    if (!Number.isFinite(parsed) || parsed < 0) return null;
+    return Math.round(parsed * 100) / 100;
+  }
+  return null;
 }
 
 function sanitizeCurrency(raw: unknown, fallbackCurrency: string): string {
@@ -197,14 +230,36 @@ export async function extractReceiptWithGemini(params: {
   activeWorkspaceScope: WorkspaceScopeValue;
   defaultCurrency?: string;
   availableCategories?: string[];
+  timeoutMs?: number;
+  maxRetries?: number;
+  retryBaseDelayMs?: number;
 }): Promise<ReceiptExtractionResult> {
+  if (!Buffer.isBuffer(params.fileBuffer) || params.fileBuffer.length === 0) {
+    throw new GeminiServiceError(
+      'GEMINI_INVALID_REQUEST',
+      'Document binary data is empty and cannot be scanned.',
+      400
+    );
+  }
+
+  if (!ALLOWED_DOCUMENT_MIMES.includes(params.mimeType)) {
+    throw new GeminiServiceError(
+      'GEMINI_INVALID_REQUEST',
+      `Unsupported document MIME type "${params.mimeType}" for Gemini OCR.`,
+      400
+    );
+  }
+
+  const startedAt = Date.now();
+  const model = resolveGeminiModel('ocr');
+  const timeoutMs = params.timeoutMs ?? resolveGeminiOcrTimeoutMs();
   const defaultCurrency = params.defaultCurrency || 'INR';
   const base64Data = params.fileBuffer.toString('base64');
 
   const systemInstruction = [
     'You are FinTrack OCR & Financial Document Extraction Engine.',
     'Extract ONLY facts visibly present in the uploaded receipt image, shopping bill, expense receipt, business purchase invoice, or PDF document.',
-    'NEVER invent, fabricate, or hallucinate amounts, merchants, invoice numbers, or line items that are not readable in the document.',
+    'NEVER invent, fabricate, or hallucinate amounts, merchants, invoice numbers, dates, or line items that are not readable in the document.',
     'If a field cannot be read from the document, return null for that field.',
     'Normalize dates strictly to YYYY-MM-DD. Return numeric totals without currency symbols.',
     'For suggestedCategory, pick the single most accurate category from: Food, Shopping, Travel, Utilities, Office Expenses, Purchases, Transport, Entertainment, Marketing, Salaries, Others.',
@@ -237,82 +292,122 @@ export async function extractReceiptWithGemini(params: {
     },
   ];
 
-  const response = await generateGeminiStructuredJsonWithRetry({
-    contents,
-    systemInstruction,
-    responseSchema: RECEIPT_EXTRACTION_SCHEMA,
-    maxRetries: 1,
-  });
-
-  const rawText = (response.text ?? '').trim();
-  if (!rawText) {
-    throw new GeminiServiceError(
-      'GEMINI_UPSTREAM_ERROR',
-      'Gemini returned an empty extraction response for this document.',
-      502
-    );
-  }
-
-  let parsed: Record<string, unknown>;
   try {
-    const cleanedJson = rawText.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '');
-    const obj = JSON.parse(cleanedJson);
-    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
-      throw new Error('Root JSON value is not an object');
+    const response = await generateGeminiStructuredJsonWithRetry({
+      contents,
+      systemInstruction,
+      responseSchema: RECEIPT_EXTRACTION_SCHEMA,
+      model,
+      timeoutMs,
+      maxRetries: params.maxRetries ?? 2,
+      retryBaseDelayMs: params.retryBaseDelayMs,
+      thinkingLevel: ThinkingLevel.MINIMAL,
+      diagnostics: {
+        operation: 'receipt_ocr',
+        mimeType: params.mimeType,
+        fileSizeBytes: params.fileBuffer.length,
+      },
+    });
+
+    const rawText = (response.text ?? '').trim();
+    if (!rawText) {
+      throw new GeminiServiceError(
+        'GEMINI_MALFORMED_RESPONSE',
+        'Gemini returned an empty extraction response for this document. Please retry or enter fields manually.',
+        502
+      );
     }
-    parsed = obj as Record<string, unknown>;
-  } catch {
-    throw new GeminiServiceError(
-      'GEMINI_UPSTREAM_ERROR',
-      'Could not parse structured receipt data from Gemini response.',
-      502
-    );
+
+    let parsed: Record<string, unknown>;
+    try {
+      const cleanedJson = rawText.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '');
+      const obj = JSON.parse(cleanedJson);
+      if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+        throw new Error('Root JSON value is not an object');
+      }
+      parsed = obj as Record<string, unknown>;
+    } catch {
+      throw new GeminiServiceError(
+        'GEMINI_MALFORMED_RESPONSE',
+        'Could not parse structured receipt data from Gemini response. Please retry or enter fields manually.',
+        502
+      );
+    }
+
+    const suggestedWorkspaceScope: WorkspaceScopeValue =
+      parsed.suggestedWorkspaceScope === 'business' || parsed.suggestedWorkspaceScope === 'personal'
+        ? parsed.suggestedWorkspaceScope
+        : params.activeWorkspaceScope;
+
+    const merchantName =
+      typeof parsed.merchantName === 'string' && parsed.merchantName.trim().length > 0
+        ? parsed.merchantName.trim().slice(0, 140)
+        : null;
+
+    const invoiceNumber =
+      typeof parsed.invoiceNumber === 'string' && parsed.invoiceNumber.trim().length > 0
+        ? parsed.invoiceNumber.trim().slice(0, 64)
+        : null;
+
+    const confidenceRaw =
+      typeof parsed.confidence === 'number' && Number.isFinite(parsed.confidence)
+        ? parsed.confidence
+        : 0.75;
+    const confidence = Math.max(0, Math.min(1, Math.round(confidenceRaw * 1000) / 1000));
+
+    const summary =
+      typeof parsed.summary === 'string' && parsed.summary.trim().length > 0
+        ? parsed.summary.trim().slice(0, 320)
+        : merchantName
+          ? `Extracted document from ${merchantName}.`
+          : 'Document scanned and ready for review.';
+
+    const result: ReceiptExtractionResult = {
+      merchantName,
+      transactionDate: sanitizeIsoDate(parsed.transactionDate),
+      totalAmount: sanitizeMoney(parsed.totalAmount),
+      taxAmount: sanitizeMoney(parsed.taxAmount),
+      currency: sanitizeCurrency(parsed.currency, defaultCurrency),
+      invoiceNumber,
+      lineItems: sanitizeLineItems(parsed.lineItems),
+      suggestedCategory: normalizeSuggestedCategory(
+        typeof parsed.suggestedCategory === 'string' ? parsed.suggestedCategory : undefined,
+        params.activeWorkspaceScope,
+        params.availableCategories
+      ),
+      suggestedWorkspaceScope,
+      documentKind: sanitizeDocumentKind(parsed.documentKind, params.mimeType),
+      confidence,
+      summary,
+    };
+
+    logOcrEvent('info', 'ocr.complete', {
+      model,
+      mimeType: params.mimeType,
+      fileSizeBytes: params.fileBuffer.length,
+      durationMs: Date.now() - startedAt,
+      documentKind: result.documentKind,
+      lineItemCount: result.lineItems.length,
+      hasMerchant: Boolean(result.merchantName),
+      hasTotal: result.totalAmount !== null,
+      hasDate: Boolean(result.transactionDate),
+    });
+
+    return result;
+  } catch (err) {
+    const errorCode = err instanceof GeminiServiceError ? err.code : 'UNKNOWN_OCR_ERROR';
+    const httpStatus = err instanceof GeminiServiceError ? err.statusCode : 502;
+    const upstreamStatus = err instanceof GeminiServiceError ? err.upstreamStatus : undefined;
+
+    logOcrEvent('error', 'ocr.failed', {
+      model,
+      mimeType: params.mimeType,
+      fileSizeBytes: params.fileBuffer.length,
+      durationMs: Date.now() - startedAt,
+      errorCode,
+      httpStatus,
+      upstreamStatus,
+    });
+    throw err;
   }
-
-  const suggestedWorkspaceScope: WorkspaceScopeValue =
-    parsed.suggestedWorkspaceScope === 'business' || parsed.suggestedWorkspaceScope === 'personal'
-      ? parsed.suggestedWorkspaceScope
-      : params.activeWorkspaceScope;
-
-  const merchantName =
-    typeof parsed.merchantName === 'string' && parsed.merchantName.trim().length > 0
-      ? parsed.merchantName.trim().slice(0, 140)
-      : null;
-
-  const invoiceNumber =
-    typeof parsed.invoiceNumber === 'string' && parsed.invoiceNumber.trim().length > 0
-      ? parsed.invoiceNumber.trim().slice(0, 64)
-      : null;
-
-  const confidenceRaw =
-    typeof parsed.confidence === 'number' && Number.isFinite(parsed.confidence)
-      ? parsed.confidence
-      : 0.75;
-  const confidence = Math.max(0, Math.min(1, Math.round(confidenceRaw * 1000) / 1000));
-
-  const summary =
-    typeof parsed.summary === 'string' && parsed.summary.trim().length > 0
-      ? parsed.summary.trim().slice(0, 320)
-      : merchantName
-        ? `Extracted document from ${merchantName}.`
-        : 'Document scanned and ready for review.';
-
-  return {
-    merchantName,
-    transactionDate: sanitizeIsoDate(parsed.transactionDate),
-    totalAmount: sanitizeMoney(parsed.totalAmount),
-    taxAmount: sanitizeMoney(parsed.taxAmount),
-    currency: sanitizeCurrency(parsed.currency, defaultCurrency),
-    invoiceNumber,
-    lineItems: sanitizeLineItems(parsed.lineItems),
-    suggestedCategory: normalizeSuggestedCategory(
-      typeof parsed.suggestedCategory === 'string' ? parsed.suggestedCategory : undefined,
-      params.activeWorkspaceScope,
-      params.availableCategories
-    ),
-    suggestedWorkspaceScope,
-    documentKind: sanitizeDocumentKind(parsed.documentKind, params.mimeType),
-    confidence,
-    summary,
-  };
 }

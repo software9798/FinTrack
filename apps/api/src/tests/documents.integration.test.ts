@@ -5,7 +5,10 @@ import path from 'node:path';
 import test from 'node:test';
 import { createApiApp } from '../server';
 import { setGeminiClientForTesting } from '../services/geminiClient';
-import { setPrivateStorageRootForTesting } from '../services/privateDocumentStorage';
+import {
+  setPrivateStorageRootForTesting,
+  setS3ClientForTesting,
+} from '../services/privateDocumentStorage';
 
 // Minimal valid 1x1 PNG binary
 const VALID_PNG = Buffer.from(
@@ -331,4 +334,392 @@ test('Gemini failure transitions document to FAILED transparently (never fake ex
     });
     assert.equal(spoofRes.status, 400);
   });
+});
+
+test('Private PDF preview serves cross-origin CSP frame-ancestors, CORP, CORS, and supports Retry AI Scan without duplicates + duplicate confirm protection + manual entry fallback', async () => {
+  const prevAppUrl = process.env.APP_URL;
+  const prevCors = process.env.CORS_ALLOWED_ORIGINS;
+  process.env.APP_URL = 'https://fintrack-demo.vercel.app';
+  process.env.CORS_ALLOWED_ORIGINS = 'https://fintrack-demo.vercel.app';
+
+  try {
+    await withTestServer(async (baseUrl) => {
+      let ocrCallCount = 0;
+      setGeminiClientForTesting({
+        models: {
+          async generateContent() {
+            ocrCallCount += 1;
+            if (ocrCallCount === 1) {
+              throw Object.assign(new Error('Request timed out'), { name: 'AbortError' });
+            }
+            return {
+              text: JSON.stringify({
+                merchantName: 'CloudScale Hosting Pvt Ltd',
+                transactionDate: '2026-12-05',
+                totalAmount: 4200,
+                taxAmount: 756,
+                currency: 'INR',
+                invoiceNumber: 'INV-CS-402',
+                documentKind: 'BUSINESS_PURCHASE_INVOICE',
+                suggestedCategory: 'Office Expenses',
+                suggestedWorkspaceScope: 'business',
+                confidence: 0.93,
+                summary: 'Monthly hosting invoice from CloudScale Hosting Pvt Ltd.',
+                lineItems: [
+                  { description: 'Managed Database Cluster', quantity: 1, unitPrice: 3444, lineTotal: 3444 },
+                ],
+              }),
+            } as never;
+          },
+        },
+      });
+
+      const bizHeaders = {
+        'X-Workspace-Scope': 'business',
+        'X-Workspace-Key': 'business:biz_retry_pdf',
+        'X-Workspace-Name': 'Retry PDF Corp',
+        'X-Workspace-Currency': 'INR',
+        'X-Requested-With': 'FinTrackTest',
+      };
+
+      // 1. Upload private PDF (autoExtract=false, matching production two-step flow)
+      const uploadForm = new FormData();
+      uploadForm.append('file', new Blob([VALID_PDF], { type: 'application/pdf' }), 'cloudscale_inv.pdf');
+      uploadForm.append('autoExtract', 'false');
+
+      const uploadRes = await fetch(`${baseUrl}/api/v1/documents/workspace/upload`, {
+        method: 'POST',
+        headers: bizHeaders,
+        body: uploadForm,
+      });
+      assert.equal(uploadRes.status, 201);
+      const uploadJson = (await uploadRes.json()) as {
+        data: { document: { id: string; status: string; previewUrl: string } };
+      };
+      const docId = uploadJson.data.document.id;
+      assert.equal(uploadJson.data.document.status, 'UPLOADED');
+
+      // 2. Verify private PDF inline preview headers allow Vercel origin (never wildcard *)
+      const previewRes = await fetch(`${baseUrl}${uploadJson.data.document.previewUrl}`, {
+        headers: { Origin: 'https://fintrack-demo.vercel.app' },
+      });
+      assert.equal(previewRes.status, 200);
+      assert.equal(previewRes.headers.get('content-type'), 'application/pdf');
+      assert.ok(previewRes.headers.get('content-disposition')?.startsWith('inline;'));
+      assert.equal(previewRes.headers.get('x-content-type-options'), 'nosniff');
+      assert.equal(previewRes.headers.get('cross-origin-resource-policy'), 'cross-origin');
+      assert.equal(
+        previewRes.headers.get('access-control-allow-origin'),
+        'https://fintrack-demo.vercel.app'
+      );
+      const csp = previewRes.headers.get('content-security-policy') || '';
+      assert.ok(csp.includes("frame-ancestors 'self' https://fintrack-demo.vercel.app"));
+      assert.equal(csp.includes('*'), false);
+      const previewBytes = Buffer.from(await previewRes.arrayBuffer());
+      assert.equal(previewBytes.equals(VALID_PDF), true);
+
+      // 3. First AI extract fails with timeout -> preserved in FAILED state (no duplicate docs)
+      //    Note: geminiClient retries transient timeout within budget; call with single-shot failure mock
+      //    so first extract fails then Retry AI Scan succeeds on the same document ID.
+      ocrCallCount = 0;
+      let shouldFailExtract = true;
+      setGeminiClientForTesting({
+        models: {
+          async generateContent() {
+            if (shouldFailExtract) {
+              throw Object.assign(new Error('API_KEY_INVALID'), { status: 403 });
+            }
+            return {
+              text: JSON.stringify({
+                merchantName: 'CloudScale Hosting Pvt Ltd',
+                transactionDate: '2026-12-05',
+                totalAmount: 4200,
+                taxAmount: 756,
+                currency: 'INR',
+                invoiceNumber: 'INV-CS-402',
+                documentKind: 'BUSINESS_PURCHASE_INVOICE',
+                suggestedCategory: 'Office Expenses',
+                suggestedWorkspaceScope: 'business',
+                confidence: 0.93,
+                summary: 'Monthly hosting invoice from CloudScale Hosting Pvt Ltd.',
+                lineItems: [
+                  { description: 'Managed Database Cluster', quantity: 1, unitPrice: 3444, lineTotal: 3444 },
+                ],
+              }),
+            } as never;
+          },
+        },
+      });
+
+      const failExtractRes = await fetch(`${baseUrl}/api/v1/documents/workspace/${docId}/extract`, {
+        method: 'POST',
+        headers: { ...bizHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      assert.equal(failExtractRes.status, 200);
+      const failExtractJson = (await failExtractRes.json()) as {
+        data: { document: { id: string; status: string; processingError: string | null }; extractionError?: string };
+      };
+      assert.equal(failExtractJson.data.document.id, docId);
+      assert.equal(failExtractJson.data.document.status, 'FAILED');
+      assert.ok(failExtractJson.data.extractionError);
+
+      // 4. Retry AI Scan reuses the SAME document ID (no duplicate document created) and succeeds
+      shouldFailExtract = false;
+      const retryRes = await fetch(`${baseUrl}/api/v1/documents/workspace/${docId}/extract`, {
+        method: 'POST',
+        headers: { ...bizHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      assert.equal(retryRes.status, 200);
+      const retryJson = (await retryRes.json()) as {
+        data: {
+          document: {
+            id: string;
+            status: string;
+            merchantName: string;
+            totalAmount: number;
+            invoiceNumber: string;
+          };
+        };
+      };
+      assert.equal(retryJson.data.document.id, docId);
+      assert.equal(retryJson.data.document.status, 'REVIEW_REQUIRED');
+      assert.equal(retryJson.data.document.merchantName, 'CloudScale Hosting Pvt Ltd');
+      assert.equal(retryJson.data.document.totalAmount, 4200);
+      assert.equal(retryJson.data.document.invoiceNumber, 'INV-CS-402');
+
+      const listAfterRetry = await fetch(`${baseUrl}/api/v1/documents/workspace`, {
+        headers: bizHeaders,
+      });
+      const listAfterRetryJson = (await listAfterRetry.json()) as { data: { documents: unknown[] } };
+      assert.equal(listAfterRetryJson.data.documents.length, 1);
+
+      // 5. Confirm once succeeds; re-confirming the same document is blocked with 409 (prevents duplicate transactions)
+      const confirmPayload = {
+        merchantName: 'CloudScale Hosting Pvt Ltd',
+        transactionDate: '2026-12-05',
+        totalAmount: 4200,
+        taxAmount: 756,
+        currency: 'INR',
+        invoiceNumber: 'INV-CS-402',
+        category: 'Office Expenses',
+        attachedTransactionId: 'biz-tx-402',
+      };
+      const firstConfirm = await fetch(`${baseUrl}/api/v1/documents/workspace/${docId}/confirm`, {
+        method: 'POST',
+        headers: { ...bizHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify(confirmPayload),
+      });
+      assert.equal(firstConfirm.status, 200);
+
+      const dupConfirm = await fetch(`${baseUrl}/api/v1/documents/workspace/${docId}/confirm`, {
+        method: 'POST',
+        headers: { ...bizHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify(confirmPayload),
+      });
+      assert.equal(dupConfirm.status, 409);
+      const dupJson = (await dupConfirm.json()) as { error?: { code?: string } };
+      assert.equal(dupJson.error?.code, 'DOCUMENT_ALREADY_CONFIRMED');
+
+      // 6. Manual entry fallback when OCR fails remains fully functional
+      shouldFailExtract = true;
+      const manualForm = new FormData();
+      manualForm.append('file', new Blob([VALID_PDF], { type: 'application/pdf' }), 'manual_bill.pdf');
+      manualForm.append('autoExtract', 'true');
+      const manualUpload = await fetch(`${baseUrl}/api/v1/documents/workspace/upload`, {
+        method: 'POST',
+        headers: bizHeaders,
+        body: manualForm,
+      });
+      assert.equal(manualUpload.status, 201);
+      const manualUploadJson = (await manualUpload.json()) as {
+        data: { document: { id: string; status: string } };
+      };
+      assert.equal(manualUploadJson.data.document.status, 'FAILED');
+
+      const manualPatch = await fetch(
+        `${baseUrl}/api/v1/documents/workspace/${manualUploadJson.data.document.id}`,
+        {
+          method: 'PATCH',
+          headers: { ...bizHeaders, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            merchantName: 'Manual Entry Vendor',
+            transactionDate: '2026-12-06',
+            totalAmount: 850,
+            category: 'Purchases',
+          }),
+        }
+      );
+      assert.equal(manualPatch.status, 200);
+      const manualPatchJson = (await manualPatch.json()) as {
+        data: { document: { status: string; merchantName: string; totalAmount: number } };
+      };
+      assert.equal(manualPatchJson.data.document.status, 'REVIEW_REQUIRED');
+      assert.equal(manualPatchJson.data.document.merchantName, 'Manual Entry Vendor');
+      assert.equal(manualPatchJson.data.document.totalAmount, 850);
+    });
+  } finally {
+    if (prevAppUrl === undefined) delete process.env.APP_URL;
+    else process.env.APP_URL = prevAppUrl;
+    if (prevCors === undefined) delete process.env.CORS_ALLOWED_ORIGINS;
+    else process.env.CORS_ALLOWED_ORIGINS = prevCors;
+  }
+});
+
+test('Isolated mocked Supabase S3 storage read failure transitions document cleanly to FAILED (never wedged in PROCESSING), recovers on retry, and /api/v1/health exposes safe Gemini diagnostics', async () => {
+  const envBackup: Record<string, string | undefined> = {
+    DOCUMENT_STORAGE_DRIVER: process.env.DOCUMENT_STORAGE_DRIVER,
+    DOCUMENT_S3_BUCKET: process.env.DOCUMENT_S3_BUCKET,
+    DOCUMENT_S3_REGION: process.env.DOCUMENT_S3_REGION,
+    DOCUMENT_S3_ENDPOINT: process.env.DOCUMENT_S3_ENDPOINT,
+    DOCUMENT_S3_FORCE_PATH_STYLE: process.env.DOCUMENT_S3_FORCE_PATH_STYLE,
+    DOCUMENT_S3_ACCESS_KEY_ID: process.env.DOCUMENT_S3_ACCESS_KEY_ID,
+    DOCUMENT_S3_SECRET_ACCESS_KEY: process.env.DOCUMENT_S3_SECRET_ACCESS_KEY,
+    GEMINI_OCR_TIMEOUT_MS: process.env.GEMINI_OCR_TIMEOUT_MS,
+  };
+
+  process.env.DOCUMENT_STORAGE_DRIVER = 'supabase';
+  process.env.DOCUMENT_S3_BUCKET = 'fintrack-documents';
+  process.env.DOCUMENT_S3_REGION = 'ap-southeast-1';
+  process.env.DOCUMENT_S3_ENDPOINT = 'https://mockproj.storage.supabase.co/storage/v1/s3';
+  process.env.DOCUMENT_S3_FORCE_PATH_STYLE = 'true';
+  process.env.DOCUMENT_S3_ACCESS_KEY_ID = 'mock_access_key';
+  process.env.DOCUMENT_S3_SECRET_ACCESS_KEY = 'mock_secret_key';
+  process.env.GEMINI_OCR_TIMEOUT_MS = '90000';
+
+  const memoryObjects = new Map<string, Buffer>();
+  let failNextS3Read = false;
+
+  setS3ClientForTesting({
+    async send(cmd: unknown) {
+      const command = cmd as {
+        constructor?: { name?: string };
+        input?: { Key?: string; Body?: Buffer };
+      };
+      const name = command.constructor?.name ?? '';
+      if (name === 'PutObjectCommand') {
+        assert.ok(command.input?.Key);
+        assert.ok(command.input?.Body);
+        memoryObjects.set(command.input.Key, Buffer.from(command.input.Body));
+        return {};
+      }
+      if (name === 'GetObjectCommand') {
+        if (failNextS3Read) {
+          failNextS3Read = false;
+          throw Object.assign(new Error('Temporary S3 timeout'), { code: 'ETIMEDOUT' });
+        }
+        const stored = command.input?.Key ? memoryObjects.get(command.input.Key) : undefined;
+        if (!stored) {
+          throw Object.assign(new Error('NoSuchKey'), { name: 'NoSuchKey' });
+        }
+        return { Body: stored };
+      }
+      return {};
+    },
+  });
+
+  try {
+    await withTestServer(async (baseUrl) => {
+      // 1. /api/v1/health exposes non-secret Gemini OCR diagnostics without exposing API keys
+      const healthRes = await fetch(`${baseUrl}/api/v1/health`);
+      assert.equal(healthRes.status, 200);
+      const healthJson = (await healthRes.json()) as {
+        data: {
+          storage: { driver: string; configured: boolean };
+          gemini: {
+            configured: boolean;
+            model: string;
+            ocrModel: string;
+            timeoutMs: number;
+            ocrTimeoutMs: number;
+          };
+        };
+      };
+      assert.equal(healthJson.data.storage.driver, 'supabase');
+      assert.equal(healthJson.data.storage.configured, true);
+      assert.equal(healthJson.data.gemini.model, 'gemini-4-hydrogen');
+      assert.equal(healthJson.data.gemini.ocrModel, 'gemini-4-hydrogen');
+      assert.equal(healthJson.data.gemini.ocrTimeoutMs, 90_000);
+
+      setGeminiClientForTesting({
+        models: {
+          async generateContent() {
+            return {
+              text: JSON.stringify({
+                merchantName: 'Supabase Recovered Invoice Co',
+                transactionDate: '2026-12-10',
+                totalAmount: 1950,
+                taxAmount: 150,
+                currency: 'INR',
+                invoiceNumber: 'SUPA-771',
+                documentKind: 'PDF_DOCUMENT',
+                suggestedCategory: 'Utilities',
+                suggestedWorkspaceScope: 'personal',
+                confidence: 0.92,
+                summary: 'Recovered PDF invoice from mocked Supabase S3 storage.',
+                lineItems: [],
+              }),
+            } as never;
+          },
+        },
+      });
+
+      const headers = {
+        'X-Workspace-Scope': 'personal',
+        'X-Workspace-Key': 'personal:s3_recovery',
+        'X-Workspace-Name': 'Personal Finance',
+        'X-Workspace-Currency': 'INR',
+        'X-Requested-With': 'FinTrackTest',
+      };
+
+      const form = new FormData();
+      form.append('file', new Blob([VALID_PDF], { type: 'application/pdf' }), 'utility_bill.pdf');
+      form.append('autoExtract', 'false');
+
+      const uploadRes = await fetch(`${baseUrl}/api/v1/documents/workspace/upload`, {
+        method: 'POST',
+        headers,
+        body: form,
+      });
+      assert.equal(uploadRes.status, 201);
+      const uploadJson = (await uploadRes.json()) as { data: { document: { id: string } } };
+      const docId = uploadJson.data.document.id;
+
+      // 2. Simulate transient Supabase S3 read error during extract -> must transition to FAILED (not stuck in PROCESSING)
+      failNextS3Read = true;
+      const s3FailExtract = await fetch(`${baseUrl}/api/v1/documents/workspace/${docId}/extract`, {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      assert.equal(s3FailExtract.status, 200);
+      const s3FailJson = (await s3FailExtract.json()) as {
+        data: { document: { status: string; processingError: string | null }; extractionError?: string };
+      };
+      assert.equal(s3FailJson.data.document.status, 'FAILED');
+      assert.ok(s3FailJson.data.extractionError);
+
+      // 3. Subsequent retry succeeds cleanly on the same document ID once S3 read recovers
+      const recoverExtract = await fetch(`${baseUrl}/api/v1/documents/workspace/${docId}/extract`, {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      assert.equal(recoverExtract.status, 200);
+      const recoverJson = (await recoverExtract.json()) as {
+        data: { document: { id: string; status: string; merchantName: string; totalAmount: number } };
+      };
+      assert.equal(recoverJson.data.document.id, docId);
+      assert.equal(recoverJson.data.document.status, 'REVIEW_REQUIRED');
+      assert.equal(recoverJson.data.document.merchantName, 'Supabase Recovered Invoice Co');
+      assert.equal(recoverJson.data.document.totalAmount, 1950);
+    });
+  } finally {
+    setS3ClientForTesting(null);
+    for (const [key, val] of Object.entries(envBackup)) {
+      if (val === undefined) delete process.env[key];
+      else process.env[key] = val;
+    }
+  }
 });

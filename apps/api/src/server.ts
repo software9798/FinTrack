@@ -24,6 +24,10 @@ function corsMiddleware(req: Request, res: Response, next: NextFunction): void {
       'Access-Control-Allow-Headers',
       'Content-Type,Authorization,X-Workspace-Id,X-Workspace-Scope,X-Workspace-Key,X-Workspace-Name,X-Workspace-Currency,X-Workspace-Role,X-Requested-With'
     );
+    res.setHeader(
+      'Access-Control-Expose-Headers',
+      'Content-Disposition,Content-Type,Content-Length'
+    );
   }
 
   if (req.method === 'OPTIONS') {

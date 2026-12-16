@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -27,6 +27,7 @@ import {
   type DocumentRecordDto,
   type WorkspaceDocumentHeaders,
 } from '../../services/documentApiClient';
+import { PrivateDocumentPreview } from './PrivateDocumentPreview';
 
 const STATUS_STEPS: { key: DocumentProcessingStatus; label: string }[] = [
   { key: 'UPLOADED', label: 'Uploaded' },
@@ -120,6 +121,7 @@ export function ReceiptReviewModal({
   const [retrying, setRetrying] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const confirmInFlightRef = useRef(false);
 
   const categoryOptions = useMemo(() => {
     const merged = new Set<string>([...CORE_CATEGORIES, ...availableCategories]);
@@ -153,7 +155,6 @@ export function ReceiptReviewModal({
 
   const isConfirmed = doc.status === 'CONFIRMED';
   const isFailed = doc.status === 'FAILED';
-  const isPdf = doc.mimeType === 'application/pdf';
   const workspaceMismatch =
     doc.suggestedWorkspaceScope && doc.suggestedWorkspaceScope !== workspaceHeaders.scope;
 
@@ -266,6 +267,7 @@ export function ReceiptReviewModal({
   };
 
   const handleConfirmAndSave = async () => {
+    if (isConfirmed || confirmInFlightRef.current) return;
     setErrorMsg(null);
 
     if (!merchantName.trim()) {
@@ -296,6 +298,7 @@ export function ReceiptReviewModal({
       name: workspaceHeaders.scope === 'business' ? 'Business Cash Account' : 'Personal Wallet',
     };
 
+    confirmInFlightRef.current = true;
     setConfirming(true);
     try {
       const sanitizedItems = cleanLineItems();
@@ -336,6 +339,7 @@ export function ReceiptReviewModal({
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to confirm document.');
     } finally {
+      confirmInFlightRef.current = false;
       setConfirming(false);
     }
   };
@@ -483,19 +487,15 @@ export function ReceiptReviewModal({
             </div>
 
             <div className="flex min-h-[300px] flex-1 items-center justify-center overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-white/10 dark:bg-[#0D1330]">
-              {isPdf ? (
-                <iframe
-                  src={doc.previewUrl}
-                  title={`Preview of ${doc.fileName}`}
-                  className="h-[460px] w-full border-0"
-                />
-              ) : (
-                <img
-                  src={doc.previewUrl}
-                  alt={`Uploaded receipt ${doc.fileName}`}
-                  className="max-h-[480px] w-full object-contain"
-                />
-              )}
+              <PrivateDocumentPreview
+                documentId={doc.id}
+                fileName={doc.fileName}
+                mimeType={doc.mimeType}
+                initialSignedUrl={doc.previewUrl}
+                workspaceHeaders={workspaceHeaders}
+                heightClassName="h-[460px]"
+                onDownload={() => void handleTemporaryDownload()}
+              />
             </div>
 
             {doc.extractionSummary && (

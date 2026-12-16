@@ -619,6 +619,26 @@ function getMetadataIndexPath(): string {
   return path.join(getPrivateStorageRoot(), '_workspace_documents_index.json');
 }
 
+function logStorageEvent(
+  level: 'info' | 'error',
+  event: string,
+  fields: Record<string, string | number | boolean | undefined>
+): void {
+  // Never log S3 access keys, secret keys, signed URLs, or file contents
+  const payload = {
+    component: 'document_storage',
+    event,
+    timestamp: new Date().toISOString(),
+    ...fields,
+  };
+  const serialized = `[FinTrack:Storage] ${JSON.stringify(payload)}`;
+  if (level === 'error') {
+    console.error(serialized);
+  } else {
+    console.info(serialized);
+  }
+}
+
 export async function writePrivateFile(params: {
   workspaceKey: string;
   extension: 'jpg' | 'png' | 'webp' | 'pdf';
@@ -632,6 +652,7 @@ export async function writePrivateFile(params: {
     const cfg = resolveObjectStorageConfig(driver);
     const objectKey = buildObjectStorageKey(storageKey, cfg.keyPrefix);
     const client = getS3Client(cfg);
+    const startedAt = Date.now();
 
     try {
       await client.send(
@@ -646,8 +667,27 @@ export async function writePrivateFile(params: {
           },
         })
       );
+      logStorageEvent('info', 'storage.write.success', {
+        driver: cfg.driver,
+        region: cfg.region,
+        durationMs: Date.now() - startedAt,
+        bytes: params.buffer.length,
+        mimeType: params.mimeType ?? extensionToMime(params.extension),
+      });
     } catch (err) {
-      throw mapObjectStorageError(err, 'write', cfg.driver);
+      const mapped = mapObjectStorageError(err, 'write', cfg.driver);
+      const s3Err = err as { name?: string; Code?: string; $metadata?: { httpStatusCode?: number } };
+      logStorageEvent('error', 'storage.write.failed', {
+        driver: cfg.driver,
+        region: cfg.region,
+        durationMs: Date.now() - startedAt,
+        bytes: params.buffer.length,
+        errorCode: mapped.code,
+        httpStatus: mapped.statusCode,
+        upstreamStatus: s3Err?.$metadata?.httpStatusCode,
+        s3ErrorName: s3Err?.name || s3Err?.Code,
+      });
+      throw mapped;
     }
 
     return {
@@ -673,6 +713,7 @@ export async function readPrivateFile(storageKey: string): Promise<Buffer> {
     const cfg = resolveObjectStorageConfig(driver);
     const objectKey = buildObjectStorageKey(storageKey, cfg.keyPrefix);
     const client = getS3Client(cfg);
+    const startedAt = Date.now();
 
     try {
       const response = (await client.send(
@@ -681,9 +722,27 @@ export async function readPrivateFile(storageKey: string): Promise<Buffer> {
           Key: objectKey,
         })
       )) as { Body?: unknown };
-      return await bodyToBuffer(response.Body);
+      const buf = await bodyToBuffer(response.Body);
+      logStorageEvent('info', 'storage.read.success', {
+        driver: cfg.driver,
+        region: cfg.region,
+        durationMs: Date.now() - startedAt,
+        bytes: buf.length,
+      });
+      return buf;
     } catch (err) {
-      throw mapObjectStorageError(err, 'read', cfg.driver);
+      const mapped = mapObjectStorageError(err, 'read', cfg.driver);
+      const s3Err = err as { name?: string; Code?: string; $metadata?: { httpStatusCode?: number } };
+      logStorageEvent('error', 'storage.read.failed', {
+        driver: cfg.driver,
+        region: cfg.region,
+        durationMs: Date.now() - startedAt,
+        errorCode: mapped.code,
+        httpStatus: mapped.statusCode,
+        upstreamStatus: s3Err?.$metadata?.httpStatusCode,
+        s3ErrorName: s3Err?.name || s3Err?.Code,
+      });
+      throw mapped;
     }
   }
 
@@ -713,6 +772,7 @@ export async function deletePrivateFileIfExists(storageKey: string): Promise<voi
     const cfg = resolveObjectStorageConfig(driver);
     const objectKey = buildObjectStorageKey(storageKey, cfg.keyPrefix);
     const client = getS3Client(cfg);
+    const startedAt = Date.now();
 
     try {
       await client.send(
@@ -728,7 +788,17 @@ export async function deletePrivateFileIfExists(storageKey: string): Promise<voi
         s3Err?.Code !== 'NoSuchKey' &&
         s3Err?.$metadata?.httpStatusCode !== 404
       ) {
-        throw mapObjectStorageError(err, 'delete', cfg.driver);
+        const mapped = mapObjectStorageError(err, 'delete', cfg.driver);
+        logStorageEvent('error', 'storage.delete.failed', {
+          driver: cfg.driver,
+          region: cfg.region,
+          durationMs: Date.now() - startedAt,
+          errorCode: mapped.code,
+          httpStatus: mapped.statusCode,
+          upstreamStatus: s3Err?.$metadata?.httpStatusCode,
+          s3ErrorName: s3Err?.name || s3Err?.Code,
+        });
+        throw mapped;
       }
     }
     return;

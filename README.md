@@ -49,7 +49,9 @@ Copy `.env.example` to `.env` for local development. **Never commit `.env` or re
 | `DATABASE_CONNECTION_LIMIT` | **Render API** | Fixed (`5`) | Conservative Prisma pool size for Render Free + TiDB Cloud Starter |
 | `RUN_MIGRATIONS_ON_START` | **Render API** | Toggle (`true` → `false`) | Runs idempotent `prisma migrate deploy` on initial deploy; set `false` afterward for faster cold starts |
 | `GEMINI_API_KEY` | **Render API** | Manual secret | Server-side Google Gemini API key (never exposed to Vercel/browser) |
-| `GEMINI_TIMEOUT_MS` | **Render API** | Optional (`20000`) | Bounded Gemini request timeout in ms |
+| `GEMINI_TIMEOUT_MS` | **Render API** | Fixed (`25000`) | Bounded Gemini chat/assistant request timeout in ms (3000–60000) |
+| `GEMINI_OCR_TIMEOUT_MS` | **Render API** | Fixed (`90000`) | Dedicated multimodal PDF/image receipt OCR timeout in ms (10000–120000; separate from FastAPI) |
+| `GEMINI_MODEL` / `GEMINI_OCR_MODEL` | **Render API** | Optional (`gemini-4-hydrogen`) | Optional server-side model overrides (deprecated 1.5/2.0 models rejected) |
 | `SESSION_SIGNING_SECRET` | **Render API** | Auto-generated | 64-char random hex secret (`render.yaml` `generateValue: true`) |
 | `DOCUMENT_SIGNING_SECRET` | **Render API** | Auto-generated | 64-char random hex secret for HMAC-SHA256 temporary document links |
 | `SESSION_TTL_HOURS` | **Render API** | Fixed (`168`) | Session cookie & database TTL in hours (7 days) |

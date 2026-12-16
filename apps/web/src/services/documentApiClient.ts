@@ -96,6 +96,65 @@ interface ApiEnvelope<T> {
   };
 }
 
+export class DocumentRequestError extends Error {
+  public readonly status: number;
+  public readonly code?: string;
+
+  constructor(message: string, status: number, code?: string) {
+    super(message);
+    this.name = 'DocumentRequestError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
+const DEFAULT_DOCUMENT_TIMEOUT_MS = 30_000;
+const UPLOAD_DOCUMENT_TIMEOUT_MS = 45_000;
+// Exceeds backend GEMINI_OCR_TIMEOUT_MS (90s default) so structured backend errors arrive cleanly
+const OCR_EXTRACT_TIMEOUT_MS = 105_000;
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+  timeoutMessage: string
+): Promise<Response> {
+  const controller = new AbortController();
+  const externalSignal = init.signal;
+
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+
+  let didTimeout = false;
+  const timer = setTimeout(() => {
+    didTimeout = true;
+    controller.abort();
+  }, timeoutMs);
+
+  try {
+    return await fetch(url, {
+      ...init,
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (didTimeout) {
+      throw new DocumentRequestError(timeoutMessage, 504, 'CLIENT_TIMEOUT');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
+  }
+}
+
 function buildHeaders(ws: WorkspaceDocumentHeaders, isJson = false): HeadersInit {
   return {
     'X-Workspace-Scope': ws.scope,
@@ -117,7 +176,7 @@ async function parseEnvelope<T>(res: Response): Promise<T> {
   if (!res.ok || !payload?.success || payload.data === undefined) {
     const message =
       payload?.error?.message || `Document request failed with status ${res.status}.`;
-    throw new Error(message);
+    throw new DocumentRequestError(message, res.status, payload?.error?.code);
   }
   return payload.data;
 }
@@ -127,6 +186,52 @@ function normalizeDocumentUrls(doc: DocumentRecordDto): DocumentRecordDto {
     ...doc,
     previewUrl: doc.previewUrl ? resolveApiUrl(doc.previewUrl) : doc.previewUrl,
   };
+}
+
+/**
+ * Fetches a private signed document over CORS into a same-origin Blob for reliable
+ * inline PDF/image preview without cross-origin iframe PDF viewer issues.
+ */
+export async function fetchSignedDocumentBlob(
+  signedUrl: string,
+  expectedMimeType: string,
+  signal?: AbortSignal
+): Promise<Blob> {
+  const res = await fetchWithTimeout(
+    resolveApiUrl(signedUrl),
+    {
+      method: 'GET',
+      credentials: 'include',
+      signal,
+    },
+    DEFAULT_DOCUMENT_TIMEOUT_MS,
+    'Document preview timed out while downloading from private storage. Click Retry Preview or Download.'
+  );
+
+  if (!res.ok) {
+    let errorMessage = `Unable to load document preview (HTTP ${res.status}).`;
+    let errorCode: string | undefined;
+    try {
+      const json = (await res.json()) as ApiEnvelope<unknown>;
+      if (json?.error?.message) errorMessage = json.error.message;
+      errorCode = json?.error?.code;
+    } catch {
+      // non-json error body
+    }
+    throw new DocumentRequestError(errorMessage, res.status, errorCode);
+  }
+
+  const buffer = await res.arrayBuffer();
+  if (buffer.byteLength === 0) {
+    throw new DocumentRequestError(
+      'Received an empty document stream from private storage.',
+      502,
+      'EMPTY_DOCUMENT_STREAM'
+    );
+  }
+
+  const headerType = res.headers.get('content-type')?.split(';')[0]?.trim();
+  return new Blob([buffer], { type: headerType || expectedMimeType });
 }
 
 export async function listWorkspaceDocuments(
@@ -154,11 +259,16 @@ export async function listWorkspaceDocuments(
   if (filters?.to) params.set('to', filters.to);
 
   const qs = params.toString();
-  const res = await fetch(resolveApiUrl(`/api/v1/documents/workspace${qs ? `?${qs}` : ''}`), {
-    method: 'GET',
-    credentials: 'include',
-    headers: buildHeaders(ws),
-  });
+  const res = await fetchWithTimeout(
+    resolveApiUrl(`/api/v1/documents/workspace${qs ? `?${qs}` : ''}`),
+    {
+      method: 'GET',
+      credentials: 'include',
+      headers: buildHeaders(ws),
+    },
+    DEFAULT_DOCUMENT_TIMEOUT_MS,
+    'Loading documents timed out. Please refresh to try again.'
+  );
   const data = await parseEnvelope<{
     workspaceScope: 'personal' | 'business';
     workspaceName: string;
@@ -193,12 +303,17 @@ export async function uploadWorkspaceDocument(
     formData.append('availableCategories', JSON.stringify(params.availableCategories));
   }
 
-  const res = await fetch(resolveApiUrl('/api/v1/documents/workspace/upload'), {
-    method: 'POST',
-    credentials: 'include',
-    headers: buildHeaders(ws, false),
-    body: formData,
-  });
+  const res = await fetchWithTimeout(
+    resolveApiUrl('/api/v1/documents/workspace/upload'),
+    {
+      method: 'POST',
+      credentials: 'include',
+      headers: buildHeaders(ws, false),
+      body: formData,
+    },
+    params.autoExtract ? OCR_EXTRACT_TIMEOUT_MS : UPLOAD_DOCUMENT_TIMEOUT_MS,
+    'Document upload timed out. Please check your connection and try again.'
+  );
   const data = await parseEnvelope<{
     document: DocumentRecordDto;
     statusTimeline: DocumentProcessingStatus[];
@@ -212,7 +327,7 @@ export async function retryWorkspaceDocumentExtraction(
   documentId: string,
   availableCategories?: string[]
 ): Promise<{ document: DocumentRecordDto; extractionError?: string }> {
-  const res = await fetch(
+  const res = await fetchWithTimeout(
     resolveApiUrl(`/api/v1/documents/workspace/${encodeURIComponent(documentId)}/extract`),
     {
       method: 'POST',
@@ -221,7 +336,9 @@ export async function retryWorkspaceDocumentExtraction(
       body: JSON.stringify({
         availableCategories: availableCategories ? JSON.stringify(availableCategories) : undefined,
       }),
-    }
+    },
+    OCR_EXTRACT_TIMEOUT_MS,
+    'Gemini AI extraction timed out waiting for the server. Your uploaded document is saved — you can retry scanning or enter details manually.'
   );
   const data = await parseEnvelope<{ document: DocumentRecordDto; extractionError?: string }>(res);
   return { ...data, document: normalizeDocumentUrls(data.document) };
@@ -243,14 +360,16 @@ export async function updateWorkspaceDocumentReview(
     notes?: string | null;
   }
 ): Promise<{ document: DocumentRecordDto }> {
-  const res = await fetch(
+  const res = await fetchWithTimeout(
     resolveApiUrl(`/api/v1/documents/workspace/${encodeURIComponent(documentId)}`),
     {
       method: 'PATCH',
       credentials: 'include',
       headers: buildHeaders(ws, true),
       body: JSON.stringify(patch),
-    }
+    },
+    DEFAULT_DOCUMENT_TIMEOUT_MS,
+    'Saving draft edits timed out. Please try again.'
   );
   const data = await parseEnvelope<{ document: DocumentRecordDto }>(res);
   return { document: normalizeDocumentUrls(data.document) };
@@ -276,14 +395,16 @@ export async function confirmWorkspaceDocument(
     attachedInvoiceLabel?: string | null;
   }
 ): Promise<{ document: DocumentRecordDto }> {
-  const res = await fetch(
+  const res = await fetchWithTimeout(
     resolveApiUrl(`/api/v1/documents/workspace/${encodeURIComponent(documentId)}/confirm`),
     {
       method: 'POST',
       credentials: 'include',
       headers: buildHeaders(ws, true),
       body: JSON.stringify(payload),
-    }
+    },
+    DEFAULT_DOCUMENT_TIMEOUT_MS,
+    'Confirming document timed out. Refresh your document list before retrying to avoid duplicates.'
   );
   const data = await parseEnvelope<{ document: DocumentRecordDto }>(res);
   return { document: normalizeDocumentUrls(data.document) };
@@ -299,14 +420,16 @@ export async function attachWorkspaceDocument(
     invoiceLabel?: string | null;
   }
 ): Promise<{ document: DocumentRecordDto }> {
-  const res = await fetch(
+  const res = await fetchWithTimeout(
     resolveApiUrl(`/api/v1/documents/workspace/${encodeURIComponent(documentId)}/attach`),
     {
       method: 'POST',
       credentials: 'include',
       headers: buildHeaders(ws, true),
       body: JSON.stringify(payload),
-    }
+    },
+    DEFAULT_DOCUMENT_TIMEOUT_MS,
+    'Attaching document timed out. Please try again.'
   );
   const data = await parseEnvelope<{ document: DocumentRecordDto }>(res);
   return { document: normalizeDocumentUrls(data.document) };
@@ -317,14 +440,16 @@ export async function requestSignedDocumentLink(
   documentId: string,
   disposition: 'inline' | 'attachment'
 ): Promise<SignedDocumentLinkDto> {
-  const res = await fetch(
+  const res = await fetchWithTimeout(
     resolveApiUrl(`/api/v1/documents/workspace/${encodeURIComponent(documentId)}/signed-url`),
     {
       method: 'POST',
       credentials: 'include',
       headers: buildHeaders(ws, true),
       body: JSON.stringify({ disposition }),
-    }
+    },
+    DEFAULT_DOCUMENT_TIMEOUT_MS,
+    'Requesting a temporary document access link timed out. Please try again.'
   );
   const data = await parseEnvelope<SignedDocumentLinkDto>(res);
   return { ...data, url: resolveApiUrl(data.url) };
@@ -335,14 +460,16 @@ export async function archiveWorkspaceDocument(
   documentId: string,
   archived: boolean
 ): Promise<{ document: DocumentRecordDto }> {
-  const res = await fetch(
+  const res = await fetchWithTimeout(
     resolveApiUrl(`/api/v1/documents/workspace/${encodeURIComponent(documentId)}/archive`),
     {
       method: 'POST',
       credentials: 'include',
       headers: buildHeaders(ws, true),
       body: JSON.stringify({ archived }),
-    }
+    },
+    DEFAULT_DOCUMENT_TIMEOUT_MS,
+    'Updating archive status timed out. Please try again.'
   );
   const data = await parseEnvelope<{ document: DocumentRecordDto }>(res);
   return { document: normalizeDocumentUrls(data.document) };

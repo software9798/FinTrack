@@ -19,7 +19,7 @@ import {
   type PersonalWorkspaceContext,
   type ProposedFinancialAction,
 } from './aiFinanceTools';
-import { FINTRACK_GEMINI_MODEL, generateGeminiWithRetry } from './geminiClient';
+import { generateGeminiWithRetry, resolveGeminiModel } from './geminiClient';
 
 export interface ChatTurnInput {
   role: 'user' | 'assistant';
@@ -223,6 +223,8 @@ export async function runWorkspaceAiChat(params: {
   const verifiedMetrics = defaultVerifiedHighlights(context);
   let conversationIdOut: string | undefined;
 
+  const activeModel = resolveGeminiModel('chat');
+
   // Persist conversation and messages to MySQL via Prisma when authenticated
   if (params.persistDb) {
     const prisma = getPrismaClient();
@@ -257,7 +259,7 @@ export async function runWorkspaceAiChat(params: {
         content: replyText,
         metadataJson: JSON.parse(
           JSON.stringify({
-            model: FINTRACK_GEMINI_MODEL,
+            model: activeModel,
             toolsExecuted,
             isEstimate,
             verifiedMetrics,
@@ -271,7 +273,7 @@ export async function runWorkspaceAiChat(params: {
 
   return {
     reply: replyText,
-    model: FINTRACK_GEMINI_MODEL,
+    model: activeModel,
     scope: context.scope,
     workspaceId: context.workspaceId,
     workspaceName: context.workspaceName,
@@ -396,7 +398,7 @@ export async function generateAiFinancialReport(params: {
     workspaceId: context.workspaceId,
     workspaceName: context.workspaceName,
     currency: context.currency,
-    model: FINTRACK_GEMINI_MODEL,
+    model: resolveGeminiModel('chat'),
     isEstimate: reportKind === 'cash_flow_insights',
     executiveSummary,
     verifiedMetrics,

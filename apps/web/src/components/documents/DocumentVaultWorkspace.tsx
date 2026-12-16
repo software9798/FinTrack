@@ -43,6 +43,7 @@ import {
   ReceiptReviewModal,
   type ConfirmFinancialRecordPayload,
 } from './ReceiptReviewModal';
+import { PrivateDocumentPreview } from './PrivateDocumentPreview';
 
 const ACCEPTED_MIME_STRING = 'image/jpeg,image/png,image/webp,application/pdf';
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
@@ -234,6 +235,7 @@ export function DocumentVaultWorkspace({ scope }: { scope: 'personal' | 'busines
   const [attachInvoiceId, setAttachInvoiceId] = useState('');
   const [attaching, setAttaching] = useState(false);
   const [archiveConfirmDoc, setArchiveConfirmDoc] = useState<DocumentRecordDto | null>(null);
+  const [retryingDocId, setRetryingDocId] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -403,6 +405,33 @@ export function DocumentVaultWorkspace({ scope }: { scope: 'personal' | 'busines
       });
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Unable to generate temporary preview link.');
+    }
+  };
+
+  const handleRetryExistingScan = async (doc: DocumentRecordDto) => {
+    if (retryingDocId) return;
+    setRetryingDocId(doc.id);
+    setDocuments((prev) =>
+      prev.map((d) => (d.id === doc.id ? { ...d, status: 'PROCESSING', processingError: null } : d))
+    );
+    try {
+      const scanResult = await retryWorkspaceDocumentExtraction(
+        workspaceHeaders,
+        doc.id,
+        workspaceCategories
+      );
+      await loadDocuments();
+      if (scanResult.extractionError) {
+        toast.warning(`AI extraction failed again: ${scanResult.extractionError}`);
+      } else {
+        toast.success(`Extracted details for "${scanResult.document.fileName}". Ready for review.`);
+      }
+      setReviewDoc(scanResult.document);
+    } catch (err) {
+      await loadDocuments();
+      toast.error(err instanceof Error ? err.message : 'Retry AI scan failed.');
+    } finally {
+      setRetryingDocId(null);
     }
   };
 
@@ -845,6 +874,22 @@ export function DocumentVaultWorkspace({ scope }: { scope: 'personal' | 'busines
                         </div>
 
                         <div className="flex flex-wrap items-center gap-1.5">
+                          {doc.status === 'FAILED' && (
+                            <button
+                              type="button"
+                              onClick={() => void handleRetryExistingScan(doc)}
+                              disabled={retryingDocId !== null}
+                              className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100 disabled:opacity-60 dark:border-amber-400/35 dark:bg-amber-500/15 dark:text-amber-200 dark:hover:bg-amber-500/25 cursor-pointer"
+                            >
+                              {retryingDocId === doc.id ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <RefreshCw className="h-3.5 w-3.5" />
+                              )}
+                              Retry Scan
+                            </button>
+                          )}
+
                           <button
                             type="button"
                             onClick={() => setReviewDoc(doc)}
@@ -983,19 +1028,22 @@ export function DocumentVaultWorkspace({ scope }: { scope: 'personal' | 'busines
               </div>
             </div>
             <div className="flex flex-1 items-center justify-center overflow-auto bg-slate-100 p-4 dark:bg-[#070B1E]">
-              {previewModal.doc.mimeType === 'application/pdf' ? (
-                <iframe
-                  src={previewModal.signedUrl}
-                  title={`Preview ${previewModal.doc.fileName}`}
-                  className="h-[72vh] w-full rounded-lg border-0 bg-white"
+              <div className="w-full overflow-hidden rounded-lg border border-slate-200 bg-white dark:border-white/10 dark:bg-[#0D1330]">
+                <PrivateDocumentPreview
+                  documentId={previewModal.doc.id}
+                  fileName={previewModal.doc.fileName}
+                  mimeType={previewModal.doc.mimeType}
+                  initialSignedUrl={previewModal.signedUrl}
+                  workspaceHeaders={workspaceHeaders}
+                  heightClassName="h-[72vh]"
+                  onDownload={() => void handleSecureDownload(previewModal.doc)}
+                  onSignedUrlRefreshed={(url, expiresAt) =>
+                    setPreviewModal((prev) =>
+                      prev ? { ...prev, signedUrl: url, expiresAt } : prev
+                    )
+                  }
                 />
-              ) : (
-                <img
-                  src={previewModal.signedUrl}
-                  alt={previewModal.doc.fileName}
-                  className="max-h-[72vh] max-w-full rounded-lg object-contain shadow-lg"
-                />
-              )}
+              </div>
             </div>
           </div>
         </div>
