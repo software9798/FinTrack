@@ -54,6 +54,7 @@ export function AddTransactionDialog({
   const [receiptName, setReceiptName] = useState('');
   const [receiptUrl, setReceiptUrl] = useState('');
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [submitting, setSubmitting] = useState(false);
 
   // Quick inline custom category creation
   const [addingCategory, setAddingCategory] = useState(false);
@@ -111,7 +112,7 @@ export function AddTransactionDialog({
     setErrors({});
   };
 
-  const handleQuickCreateCategory = () => {
+  const handleQuickCreateCategory = async () => {
     const parsed = createPersonalCategorySchema.safeParse({
       name: newCategoryName,
       kind: type,
@@ -123,7 +124,7 @@ export function AddTransactionDialog({
       );
       return;
     }
-    const created = addCategory(parsed.data);
+    const created = await addCategory(parsed.data);
     if (created) {
       setCategory(created.name);
       setNewCategoryName('');
@@ -140,8 +141,9 @@ export function AddTransactionDialog({
     setReceiptUrl(`/uploads/receipts/${Date.now()}-${safeSlug}`);
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     const numericAmount = amount.trim() === '' ? NaN : Number(amount);
     const selectedAccount = activePersonalAccounts.find((a) => a.id === accountId);
 
@@ -170,9 +172,16 @@ export function AddTransactionDialog({
       return;
     }
 
-    addTransaction(parsed.data);
-    resetForm();
-    onOpenChange(false);
+    setSubmitting(true);
+    try {
+      const saved = await addTransaction(parsed.data);
+      if (saved !== false) {
+        resetForm();
+        onOpenChange(false);
+      }
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -455,7 +464,9 @@ export function AddTransactionDialog({
             >
               Cancel
             </Button>
-            <Button type="submit">Save Transaction</Button>
+            <Button type="submit" disabled={submitting}>
+              {submitting ? 'Saving...' : 'Save Transaction'}
+            </Button>
           </div>
         </form>
       </DialogContent>
@@ -486,6 +497,7 @@ export function EditTransactionDialog({
   const [accountName, setAccountName] = useState('');
   const [notes, setNotes] = useState('');
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
     if (!transaction) return;
@@ -513,8 +525,9 @@ export function EditTransactionDialog({
 
   if (!transaction) return null;
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     const numericAmount = amount.trim() === '' ? NaN : Number(amount);
 
     const parsed = createTransactionSchema.safeParse({
@@ -539,17 +552,24 @@ export function EditTransactionDialog({
       return;
     }
 
-    editTransaction(transaction.id, {
-      date: parsed.data.date,
-      description: parsed.data.description,
-      merchant: parsed.data.merchant,
-      category: parsed.data.category,
-      amount: parsed.data.amount,
-      type: parsed.data.type,
-      accountName: parsed.data.accountName,
-      notes: parsed.data.notes,
-    });
-    onClose();
+    setSubmitting(true);
+    try {
+      const saved = await editTransaction(transaction.id, {
+        date: parsed.data.date,
+        description: parsed.data.description,
+        merchant: parsed.data.merchant,
+        category: parsed.data.category,
+        amount: parsed.data.amount,
+        type: parsed.data.type,
+        accountName: parsed.data.accountName,
+        notes: parsed.data.notes,
+      });
+      if (saved !== false) {
+        onClose();
+      }
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -728,7 +748,9 @@ export function EditTransactionDialog({
             <Button type="button" variant="ghost" onClick={onClose}>
               Cancel
             </Button>
-            <Button type="submit">Update Transaction</Button>
+            <Button type="submit" disabled={submitting}>
+              {submitting ? 'Updating...' : 'Update Transaction'}
+            </Button>
           </div>
         </form>
       </DialogContent>

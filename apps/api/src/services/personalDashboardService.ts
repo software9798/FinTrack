@@ -31,6 +31,18 @@ export async function getPersonalDashboardSummary(workspaceId: bigint) {
           account: { select: { id: true, name: true, accountType: true } },
           category: { select: { id: true, name: true, kind: true, colorHex: true } },
           attachments: true,
+          receiptDocuments: {
+            select: {
+              id: true,
+              fileName: true,
+              mimeType: true,
+              fileSizeBytes: true,
+              ocrStatus: true,
+              extractedVendor: true,
+              extractedAmount: true,
+              confirmedAt: true,
+            },
+          },
         },
         orderBy: [{ transactionDate: 'desc' }, { id: 'desc' }],
       }),

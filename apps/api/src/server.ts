@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import express, { type NextFunction, type Request, type Response } from 'express';
@@ -7,6 +8,19 @@ import { csrfProtectionMiddleware } from './middleware/csrfMiddleware';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler';
 import { securityHeadersMiddleware } from './middleware/securityHeadersMiddleware';
 import { v1Router } from './routes/v1Router';
+
+/**
+ * Attaches a unique correlation request ID to every HTTP request for safe
+ * structured diagnostics without exposing sensitive payloads.
+ */
+function requestIdMiddleware(req: Request, res: Response, next: NextFunction): void {
+  const incoming = req.header('x-request-id')?.trim();
+  const requestId =
+    incoming && /^[a-zA-Z0-9._-]{8,64}$/.test(incoming) ? incoming : crypto.randomUUID();
+  res.locals.requestId = requestId;
+  res.setHeader('X-Request-Id', requestId);
+  next();
+}
 
 /**
  * Applies explicit-origin CORS policy with credentials support for HTTP-only cookies
@@ -22,11 +36,11 @@ function corsMiddleware(req: Request, res: Response, next: NextFunction): void {
     res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
     res.setHeader(
       'Access-Control-Allow-Headers',
-      'Content-Type,Authorization,X-Workspace-Id,X-Workspace-Scope,X-Workspace-Key,X-Workspace-Name,X-Workspace-Currency,X-Workspace-Role,X-Requested-With'
+      'Content-Type,Authorization,X-Request-Id,X-Workspace-Id,X-Workspace-Scope,X-Workspace-Key,X-Workspace-Name,X-Workspace-Currency,X-Workspace-Role,X-Requested-With'
     );
     res.setHeader(
       'Access-Control-Expose-Headers',
-      'Content-Disposition,Content-Type,Content-Length'
+      'Content-Disposition,Content-Type,Content-Length,X-Request-Id'
     );
   }
 
@@ -42,6 +56,7 @@ export function createApiApp() {
   const app = express();
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
+  app.use(requestIdMiddleware);
   app.use(securityHeadersMiddleware);
   app.use(corsMiddleware);
   app.use(express.json({ limit: '1mb' }));

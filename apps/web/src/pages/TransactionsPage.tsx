@@ -198,7 +198,7 @@ export function TransactionsPage() {
     toast.success(`Exported ${filtered.length} transactions to CSV`);
   };
 
-  const handleCreateCategory = (e: React.FormEvent) => {
+  const handleCreateCategory = async (e: React.FormEvent) => {
     e.preventDefault();
     const parsed = createPersonalCategorySchema.safeParse({
       name: catName,
@@ -209,7 +209,7 @@ export function TransactionsPage() {
       setCatError(parsed.error.issues[0]?.message ?? 'Enter a valid category name.');
       return;
     }
-    const created = addCategory(parsed.data);
+    const created = await addCategory(parsed.data);
     if (created) {
       setCatName('');
       setCatError(null);

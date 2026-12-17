@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type { Request, Response } from 'express';
 import { checkDatabaseHealth, getPrismaClient } from '../config/database';
+import { auditWorkspaceConsistency } from '../services/reconciliationService';
 import {
   createWorkspaceSupportTicket,
   getBusinessSettingsRecord,
@@ -916,4 +917,10 @@ export async function authCreateSupportTicket(req: Request, res: Response): Prom
     },
     201
   );
+}
+
+export async function authGetReconciliationAudit(req: Request, res: Response): Promise<void> {
+  const ws = req.workspaceContext!;
+  const report = await auditWorkspaceConsistency(ws.id);
+  sendSuccess(res, report);
 }

@@ -32,6 +32,7 @@ import { extractReceiptWithGemini } from '../services/receiptScannerService';
 import { recordWorkspaceAuditEvent } from '../services/systemPersistenceService';
 import { sendSuccess } from '../utils/apiResponse';
 import { AppError, BadRequestError, ForbiddenError, NotFoundError } from '../utils/appError';
+import { roundMoney4 } from '../utils/ledgerMath';
 
 function logDocumentEvent(
   level: 'info' | 'warn' | 'error',
@@ -1070,6 +1071,8 @@ function serializePrismaDocument(
     confirmedAt: Date | null;
     createdAt: Date;
     updatedAt: Date;
+    transaction?: { id: bigint; description: string; amount: unknown; transactionDate: Date } | null;
+    invoice?: { id: bigint; invoiceNumber: string; totalAmount: unknown } | null;
   },
   workspaceScope: WorkspaceScopeValue,
   workspaceName: string
@@ -1087,9 +1090,17 @@ function serializePrismaDocument(
       ? (doc.extractedJson as { lineItems?: ExtractedLineItem[]; summary?: string })
       : {};
 
+  const attachedTransactionLabel = doc.transaction
+    ? `${doc.transaction.description} · ${doc.currencyCode} ${toNumber(doc.transaction.amount as never).toFixed(2)}`
+    : null;
+  const attachedInvoiceLabel = doc.invoice
+    ? `${doc.invoice.invoiceNumber} · ${doc.currencyCode} ${toNumber(doc.invoice.totalAmount as never).toFixed(2)}`
+    : null;
+
   return {
     id: doc.id.toString(),
     workspaceId: doc.workspaceId.toString(),
+    workspaceKey,
     workspaceScope,
     workspaceName,
     fileName: doc.fileName,
@@ -1114,7 +1125,9 @@ function serializePrismaDocument(
     extractionConfidence:
       doc.extractionConfidence !== null ? toNumber(doc.extractionConfidence as never) : null,
     attachedTransactionId: doc.transactionId ? doc.transactionId.toString() : null,
+    attachedTransactionLabel,
     attachedInvoiceId: doc.invoiceId ? doc.invoiceId.toString() : null,
+    attachedInvoiceLabel,
     attachedBillId: doc.billId ? doc.billId.toString() : null,
     isArchived: doc.isArchived,
     archivedAt: doc.archivedAt?.toISOString() ?? null,
@@ -1227,7 +1240,10 @@ export async function uploadAuthDocument(req: Request, res: Response): Promise<v
 
     sendSuccess(
       res,
-      { document: serializePrismaDocument(updated, workspaceScope, ws.name) },
+      {
+        document: serializePrismaDocument(updated, workspaceScope, ws.name),
+        statusTimeline: ['UPLOADED', 'PROCESSING', 'REVIEW_REQUIRED'],
+      },
       201
     );
   } catch (err) {
@@ -1242,6 +1258,7 @@ export async function uploadAuthDocument(req: Request, res: Response): Promise<v
       {
         document: serializePrismaDocument(failed, workspaceScope, ws.name),
         extractionError: message,
+        statusTimeline: ['UPLOADED', 'PROCESSING', 'FAILED'],
       },
       201
     );
@@ -1260,42 +1277,81 @@ export async function listAuthDocuments(req: Request, res: Response): Promise<vo
     to?: string;
   };
 
-  const where: Record<string, unknown> = {
-    workspaceId: ws.id,
+  const allWorkspaceDocs = await getPrismaClient().receiptDocument.findMany({
+    where: { workspaceId: ws.id },
+    include: {
+      transaction: { select: { id: true, description: true, amount: true, transactionDate: true } },
+      invoice: { select: { id: true, invoiceNumber: true, totalAmount: true } },
+    },
+    orderBy: [{ extractedDate: 'desc' }, { createdAt: 'desc' }],
+    take: 500,
+  });
+
+  const serializedAll = allWorkspaceDocs.map((d) =>
+    serializePrismaDocument(d, workspaceScope, ws.name)
+  );
+
+  const summary = {
+    totalActive: serializedAll.filter((d) => !d.isArchived).length,
+    uploaded: serializedAll.filter((d) => !d.isArchived && d.status === 'UPLOADED').length,
+    processing: serializedAll.filter((d) => !d.isArchived && d.status === 'PROCESSING').length,
+    reviewRequired: serializedAll.filter((d) => !d.isArchived && d.status === 'REVIEW_REQUIRED').length,
+    confirmed: serializedAll.filter((d) => !d.isArchived && d.status === 'CONFIRMED').length,
+    failed: serializedAll.filter((d) => !d.isArchived && d.status === 'FAILED').length,
+    archived: serializedAll.filter((d) => d.isArchived).length,
   };
 
-  if (query.archived === 'false' || !query.archived) {
-    where.isArchived = false;
-  } else if (query.archived === 'true') {
-    where.isArchived = true;
+  let filtered = serializedAll;
+  const archivedFilter = query.archived ?? 'false';
+  if (archivedFilter === 'false') {
+    filtered = filtered.filter((d) => !d.isArchived);
+  } else if (archivedFilter === 'true') {
+    filtered = filtered.filter((d) => d.isArchived);
   }
 
   if (query.status) {
-    where.ocrStatus = query.status;
+    filtered = filtered.filter((d) => d.status === query.status);
   }
   if (query.category && query.category.toLowerCase() !== 'all') {
-    where.category = query.category;
+    const catLower = query.category.toLowerCase();
+    filtered = filtered.filter(
+      (d) => (d.category ?? d.suggestedCategory ?? '').toLowerCase() === catLower
+    );
   }
   if (query.search) {
-    where.OR = [
-      { fileName: { contains: query.search } },
-      { extractedVendor: { contains: query.search } },
-      { invoiceNumber: { contains: query.search } },
-      { category: { contains: query.search } },
-    ];
+    const q = query.search.toLowerCase();
+    filtered = filtered.filter(
+      (d) =>
+        d.fileName.toLowerCase().includes(q) ||
+        (d.merchantName ?? '').toLowerCase().includes(q) ||
+        (d.invoiceNumber ?? '').toLowerCase().includes(q) ||
+        (d.category ?? '').toLowerCase().includes(q) ||
+        (d.suggestedCategory ?? '').toLowerCase().includes(q) ||
+        (d.notes ?? '').toLowerCase().includes(q) ||
+        (d.attachedTransactionLabel ?? '').toLowerCase().includes(q) ||
+        (d.attachedInvoiceLabel ?? '').toLowerCase().includes(q)
+    );
   }
-
-  const docs = await getPrismaClient().receiptDocument.findMany({
-    where: where as never,
-    orderBy: [{ extractedDate: 'desc' }, { createdAt: 'desc' }],
-    take: 200,
-  });
+  if (query.from) {
+    filtered = filtered.filter((d) => {
+      const effectiveDate = d.transactionDate ?? d.createdAt.slice(0, 10);
+      return effectiveDate >= query.from!;
+    });
+  }
+  if (query.to) {
+    filtered = filtered.filter((d) => {
+      const effectiveDate = d.transactionDate ?? d.createdAt.slice(0, 10);
+      return effectiveDate <= query.to!;
+    });
+  }
 
   sendSuccess(res, {
     workspaceId: ws.id.toString(),
+    workspaceKey: `db:${ws.id.toString()}`,
     workspaceScope,
     workspaceName: ws.name,
-    documents: docs.map((d) => serializePrismaDocument(d, workspaceScope, ws.name)),
+    summary,
+    documents: filtered.slice(0, 200),
   });
 }
 
@@ -1500,28 +1556,6 @@ export async function confirmAuthDocument(req: Request, res: Response): Promise<
   const workspaceScope: WorkspaceScopeValue = ws.type === 'BUSINESS' ? 'business' : 'personal';
   const docId = parsePositiveBigInt(req.params.id, 'documentId');
 
-  const existing = await getPrismaClient().receiptDocument.findFirst({
-    where: { id: docId, workspaceId: ws.id },
-  });
-  if (!existing) {
-    throw new NotFoundError('Document not found in this workspace.');
-  }
-
-  if (existing.ocrStatus === 'PROCESSING') {
-    throw new BadRequestError(
-      'Document is still processing. Wait for extraction to complete before confirming.',
-      'DOCUMENT_PROCESSING'
-    );
-  }
-
-  if (existing.ocrStatus === 'CONFIRMED' || existing.transactionId !== null) {
-    throw new AppError(
-      409,
-      'DOCUMENT_ALREADY_CONFIRMED',
-      'This document has already been confirmed and linked to a financial transaction.'
-    );
-  }
-
   const body = req.body as {
     merchantName: string;
     transactionDate: string;
@@ -1537,33 +1571,114 @@ export async function confirmAuthDocument(req: Request, res: Response): Promise<
     categoryId?: string;
   };
 
-  // Resolve an authorized active account inside THIS workspace ONLY
-  const account = body.accountId
-    ? await getPrismaClient().account.findFirst({
-        where: { id: parsePositiveBigInt(body.accountId, 'accountId'), workspaceId: ws.id, isActive: true },
-      })
-    : await getPrismaClient().account.findFirst({
-        where: { workspaceId: ws.id, isActive: true },
-        orderBy: { createdAt: 'asc' },
-      });
-
-  if (!account) {
-    throw new BadRequestError(
-      'An active account in this workspace is required to confirm and record the transaction.',
-      'ACCOUNT_REQUIRED'
-    );
+  const cleanAmount = roundMoney4(body.totalAmount);
+  const cleanTaxAmount =
+    body.taxAmount !== undefined && body.taxAmount !== null ? roundMoney4(body.taxAmount) : null;
+  const parsedTxDate = new Date(`${body.transactionDate}T00:00:00Z`);
+  if (Number.isNaN(parsedTxDate.getTime())) {
+    throw new BadRequestError('Invalid transactionDate. Expected YYYY-MM-DD.', 'INVALID_DATE');
   }
 
-  // Resolve or find category inside THIS workspace ONLY
-  const category = body.categoryId
-    ? await getPrismaClient().category.findFirst({
-        where: { id: parsePositiveBigInt(body.categoryId, 'categoryId'), workspaceId: ws.id },
-      })
-    : await getPrismaClient().category.findFirst({
-        where: { workspaceId: ws.id, name: body.category, kind: 'EXPENSE' },
-      });
+  const safeMerchant = body.merchantName.trim().slice(0, 140);
+  const safeInvoiceNo = body.invoiceNumber ? body.invoiceNumber.trim().slice(0, 64) : null;
+  const safeDescription = (safeInvoiceNo ? `${safeMerchant} (${safeInvoiceNo})` : safeMerchant).slice(
+    0,
+    255
+  );
+  const safeCategoryName = body.category.trim().slice(0, 80);
+  const safeNotes = body.notes ? body.notes.trim().slice(0, 1000) : null;
+
+  const requestedAccountId = body.accountId
+    ? parsePositiveBigInt(body.accountId, 'accountId')
+    : undefined;
+  const requestedCategoryId = body.categoryId
+    ? parsePositiveBigInt(body.categoryId, 'categoryId')
+    : undefined;
 
   const result = await getPrismaClient().$transaction(async (tx) => {
+    const existing = await tx.receiptDocument.findFirst({
+      where: { id: docId, workspaceId: ws.id },
+    });
+    if (!existing) {
+      throw new NotFoundError('Document not found in this workspace.');
+    }
+
+    if (existing.ocrStatus === 'PROCESSING') {
+      throw new BadRequestError(
+        'Document is still processing. Wait for extraction to complete before confirming.',
+        'DOCUMENT_PROCESSING'
+      );
+    }
+
+    if (existing.ocrStatus === 'CONFIRMED' || existing.transactionId !== null) {
+      throw new AppError(
+        409,
+        'DOCUMENT_ALREADY_CONFIRMED',
+        'This document has already been confirmed and linked to a financial transaction.'
+      );
+    }
+
+    // Atomic conditional lock inside $transaction guarantees concurrent duplicate
+    // confirmation attempts cannot create duplicate transactions or double-deduct balances.
+    const claimed = await tx.receiptDocument.updateMany({
+      where: {
+        id: existing.id,
+        workspaceId: ws.id,
+        ocrStatus: { not: 'CONFIRMED' },
+        transactionId: null,
+      },
+      data: {
+        ocrStatus: 'CONFIRMED',
+        processingError: null,
+        confirmedAt: new Date(),
+      },
+    });
+    if (claimed.count !== 1) {
+      throw new AppError(
+        409,
+        'DOCUMENT_ALREADY_CONFIRMED',
+        'This document has already been confirmed and linked to a financial transaction.'
+      );
+    }
+
+    // Resolve an authorized active account inside THIS workspace ONLY
+    const account = requestedAccountId
+      ? await tx.account.findFirst({
+          where: { id: requestedAccountId, workspaceId: ws.id, isActive: true },
+        })
+      : await tx.account.findFirst({
+          where: { workspaceId: ws.id, isActive: true },
+          orderBy: { createdAt: 'asc' },
+        });
+
+    if (!account) {
+      throw new BadRequestError(
+        'An active account in this workspace is required to confirm and record the transaction.',
+        'ACCOUNT_REQUIRED'
+      );
+    }
+
+    // Resolve or safely create the expense category inside THIS workspace ONLY
+    let category = requestedCategoryId
+      ? await tx.category.findFirst({
+          where: { id: requestedCategoryId, workspaceId: ws.id },
+        })
+      : await tx.category.findFirst({
+          where: { workspaceId: ws.id, name: safeCategoryName, kind: 'EXPENSE' },
+        });
+
+    if (!category && !requestedCategoryId && safeCategoryName) {
+      category = await tx.category.create({
+        data: {
+          workspaceId: ws.id,
+          name: safeCategoryName,
+          kind: 'EXPENSE',
+          colorHex: '#8B5CF6',
+          isSystem: false,
+        },
+      });
+    }
+
     const createdTx = await tx.transaction.create({
       data: {
         workspaceId: ws.id,
@@ -1571,23 +1686,27 @@ export async function confirmAuthDocument(req: Request, res: Response): Promise<
         categoryId: category?.id ?? null,
         createdById: req.authUser?.id ?? null,
         type: 'EXPENSE',
-        amount: body.totalAmount,
-        currencyCode: body.currency,
-        transactionDate: new Date(`${body.transactionDate}T00:00:00Z`),
-        description: body.invoiceNumber
-          ? `${body.merchantName} (${body.invoiceNumber})`
-          : body.merchantName,
-        counterparty: body.merchantName,
-        referenceNo: body.invoiceNumber ?? null,
+        amount: cleanAmount,
+        currencyCode: body.currency || account.currencyCode,
+        transactionDate: parsedTxDate,
+        description: safeDescription,
+        counterparty: safeMerchant,
+        referenceNo: safeInvoiceNo,
         status: 'CLEARED',
-        notes: body.notes ?? null,
+        isInternalTransfer: false,
+        notes: safeNotes,
+      },
+      include: {
+        account: { select: { id: true, name: true, accountType: true, currentBalance: true } },
+        category: { select: { id: true, name: true, kind: true, colorHex: true } },
+        attachments: true,
       },
     });
 
-    await tx.account.update({
+    const updatedAccount = await tx.account.update({
       where: { id: account.id },
       data: {
-        currentBalance: { decrement: body.totalAmount },
+        currentBalance: { decrement: cleanAmount },
       },
     });
 
@@ -1602,15 +1721,15 @@ export async function confirmAuthDocument(req: Request, res: Response): Promise<
         ocrStatus: 'CONFIRMED',
         processingError: null,
         transactionId: createdTx.id,
-        extractedVendor: body.merchantName,
-        extractedDate: new Date(`${body.transactionDate}T00:00:00Z`),
-        extractedAmount: body.totalAmount,
-        extractedTaxAmount: body.taxAmount ?? existing.extractedTaxAmount,
-        currencyCode: body.currency,
-        invoiceNumber: body.invoiceNumber ?? existing.invoiceNumber,
-        category: body.category,
+        extractedVendor: safeMerchant,
+        extractedDate: parsedTxDate,
+        extractedAmount: cleanAmount,
+        extractedTaxAmount: cleanTaxAmount ?? existing.extractedTaxAmount,
+        currencyCode: body.currency || account.currencyCode,
+        invoiceNumber: safeInvoiceNo ?? existing.invoiceNumber,
+        category: category?.name ?? safeCategoryName,
         documentKind: body.documentKind ?? existing.documentKind,
-        notes: body.notes ?? existing.notes,
+        notes: safeNotes ?? existing.notes,
         confirmedAt: new Date(),
         extractedJson:
           body.lineItems !== undefined
@@ -1619,12 +1738,58 @@ export async function confirmAuthDocument(req: Request, res: Response): Promise<
       },
     });
 
-    return { createdTx, confirmedDoc };
+    await tx.auditLog.create({
+      data: {
+        workspaceId: ws.id,
+        userId: req.authUser?.id ?? null,
+        action: 'DOCUMENT_CONFIRMED',
+        entityType: 'ReceiptDocument',
+        entityId: existing.id.toString(),
+        afterJson: {
+          documentId: existing.id.toString(),
+          transactionId: createdTx.id.toString(),
+          accountId: account.id.toString(),
+          amount: cleanAmount,
+          currency: body.currency || account.currencyCode,
+        },
+      },
+    });
+
+    return {
+      createdTx: {
+        ...createdTx,
+        account: {
+          id: updatedAccount.id,
+          name: updatedAccount.name,
+          accountType: updatedAccount.accountType,
+          currentBalance: updatedAccount.currentBalance,
+        },
+      },
+      updatedAccount,
+      confirmedDoc: {
+        ...confirmedDoc,
+        transaction: {
+          id: createdTx.id,
+          description: createdTx.description,
+          amount: createdTx.amount,
+          transactionDate: createdTx.transactionDate,
+        },
+      },
+    };
+  });
+
+  logDocumentEvent('info', 'auth_document.confirmed', {
+    documentId: result.confirmedDoc.id.toString(),
+    transactionId: result.createdTx.id.toString(),
+    workspaceId: ws.id.toString(),
+    workspaceScope,
   });
 
   sendSuccess(res, {
     document: serializePrismaDocument(result.confirmedDoc, workspaceScope, ws.name),
     transactionId: result.createdTx.id.toString(),
+    transaction: result.createdTx,
+    account: result.updatedAccount,
   });
 }
 

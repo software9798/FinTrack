@@ -1087,6 +1087,10 @@ authSystemRouter.post(
   validateBody(createSupportTicketSchema),
   asyncHandler(systemCtrl.authCreateSupportTicket)
 );
+authSystemRouter.get(
+  '/reconciliation',
+  asyncHandler(systemCtrl.authGetReconciliationAudit)
+);
 systemRouter.use('/', authSystemRouter);
 
 v1Router.use('/system', systemRouter);

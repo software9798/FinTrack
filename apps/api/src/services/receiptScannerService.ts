@@ -299,7 +299,7 @@ export async function extractReceiptWithGemini(params: {
       responseSchema: RECEIPT_EXTRACTION_SCHEMA,
       model,
       timeoutMs,
-      maxRetries: params.maxRetries ?? 2,
+      maxRetries: params.maxRetries ?? 1,
       retryBaseDelayMs: params.retryBaseDelayMs,
       thinkingLevel: ThinkingLevel.MINIMAL,
       diagnostics: {

@@ -123,7 +123,7 @@ export function AccountsPage() {
     setAddOpen(true);
   };
 
-  const handleCreateAccount = (e: React.FormEvent) => {
+  const handleCreateAccount = async (e: React.FormEvent) => {
     e.preventDefault();
     const parsed = createPersonalAccountSchema.safeParse({
       name,
@@ -143,8 +143,10 @@ export function AccountsPage() {
       return;
     }
 
-    addAccount(parsed.data);
-    setAddOpen(false);
+    const created = await addAccount(parsed.data);
+    if (created) {
+      setAddOpen(false);
+    }
   };
 
   const openEditModal = (acc: FinancialAccount) => {
@@ -156,20 +158,22 @@ export function AccountsPage() {
     setEditError(null);
   };
 
-  const handleSaveEdit = (e: React.FormEvent) => {
+  const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingAccount) return;
     if (editName.trim().length < 2 || editInstitution.trim().length < 2) {
       setEditError('Account name and institution must be at least 2 characters.');
       return;
     }
-    editAccount(editingAccount.id, {
+    const saved = await editAccount(editingAccount.id, {
       name: editName,
       institution: editInstitution,
       accountType: editType,
       maskedNumber: editMasked,
     });
-    setEditingAccount(null);
+    if (saved) {
+      setEditingAccount(null);
+    }
   };
 
   return (

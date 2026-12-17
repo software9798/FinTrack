@@ -46,6 +46,7 @@ export interface ApiEnvelope<T> {
   };
   meta: {
     timestamp: string;
+    requestId?: string;
     pagination?: {
       page: number;
       limit: number;
@@ -55,15 +56,46 @@ export interface ApiEnvelope<T> {
   };
 }
 
+function formatValidationErrorMessage(baseMessage: string, details: unknown): string {
+  if (!details || typeof details !== 'object') return baseMessage;
+  const record = details as {
+    issues?: Array<{ field?: string; message?: string }>;
+    fieldErrors?: Record<string, string[] | undefined>;
+  };
+  if (Array.isArray(record.issues) && record.issues.length > 0) {
+    const first = record.issues[0];
+    if (first?.field && first?.message) {
+      return `${baseMessage} (${first.field}: ${first.message})`;
+    }
+  }
+  if (record.fieldErrors && typeof record.fieldErrors === 'object') {
+    for (const [field, messages] of Object.entries(record.fieldErrors)) {
+      if (Array.isArray(messages) && messages.length > 0 && messages[0]) {
+        return `${baseMessage} (${field}: ${messages[0]})`;
+      }
+    }
+  }
+  return baseMessage;
+}
+
 export class ApiClientError extends Error {
   public readonly status: number;
   public readonly code: string;
+  public readonly details?: unknown;
+  public readonly requestId?: string;
 
-  constructor(status: number, code: string, message: string) {
+  constructor(
+    status: number,
+    code: string,
+    message: string,
+    options?: { details?: unknown; requestId?: string }
+  ) {
     super(message);
     this.name = 'ApiClientError';
     this.status = status;
     this.code = code;
+    this.details = options?.details;
+    this.requestId = options?.requestId;
   }
 }
 
@@ -125,11 +157,16 @@ export const financeApiClient = {
 
     const payload = (await response.json()) as ApiEnvelope<T>;
     if (!response.ok || !payload.success) {
-      throw new ApiClientError(
-        response.status,
-        payload.error?.code || 'API_ERROR',
-        payload.error?.message || `API request failed (${response.status})`
-      );
+      const code = payload.error?.code || 'API_ERROR';
+      const rawMessage = payload.error?.message || `API request failed (${response.status})`;
+      const message =
+        code === 'VALIDATION_ERROR'
+          ? formatValidationErrorMessage(rawMessage, payload.error?.details)
+          : rawMessage;
+      throw new ApiClientError(response.status, code, message, {
+        details: payload.error?.details,
+        requestId: payload.meta?.requestId ?? response.headers.get('X-Request-Id') ?? undefined,
+      });
     }
     return payload;
   },
@@ -727,6 +764,10 @@ export const financeApiClient = {
     if (params?.to) query.set('to', params.to);
     const qs = query.toString() ? `?${query.toString()}` : '';
     return this.request<unknown>(`/reports/tax-gst${qs}`, { workspaceId });
+  },
+
+  getReconciliationAudit(workspaceId?: string) {
+    return this.request<Record<string, unknown>>('/system/reconciliation', { workspaceId });
   },
 
   async fetchDashboardBootstrap(): Promise<FinanceBootstrapPayload> {

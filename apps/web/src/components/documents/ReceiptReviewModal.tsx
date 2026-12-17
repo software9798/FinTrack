@@ -84,6 +84,7 @@ interface ReceiptReviewModalProps {
   document: DocumentRecordDto | null;
   workspaceHeaders: WorkspaceDocumentHeaders;
   availableCategories: string[];
+  categoryRecords?: { id: string; name: string }[];
   accounts: { id: string; name: string }[];
   onClose: () => void;
   onDocumentUpdated: (doc: DocumentRecordDto) => void;
@@ -91,6 +92,7 @@ interface ReceiptReviewModalProps {
     transactionId: string;
     transactionLabel: string;
   }>;
+  onAtomicConfirmed?: () => Promise<void>;
 }
 
 export function ReceiptReviewModal({
@@ -98,10 +100,12 @@ export function ReceiptReviewModal({
   document: doc,
   workspaceHeaders,
   availableCategories,
+  categoryRecords,
   accounts,
   onClose,
   onDocumentUpdated,
   onConfirmCreateRecord,
+  onAtomicConfirmed,
 }: ReceiptReviewModalProps) {
   const [merchantName, setMerchantName] = useState('');
   const [transactionDate, setTransactionDate] = useState('');
@@ -293,25 +297,75 @@ export function ReceiptReviewModal({
       return;
     }
 
-    const selectedAccount = accounts.find((a) => a.id === accountId) ?? accounts[0] ?? {
+    const isDbAuthenticated = Boolean(workspaceHeaders.authWorkspaceId);
+    const selectedAccount = accounts.find((a) => a.id === accountId) ?? accounts[0];
+
+    if (isDbAuthenticated) {
+      if (!selectedAccount || !/^[1-9]\d{0,19}$/.test(selectedAccount.id)) {
+        setErrorMsg(
+          'An active database account is required before confirming this receipt. Create or select a saved account in Accounts first.'
+        );
+        return;
+      }
+    }
+
+    const effectiveAccount = selectedAccount ?? {
       id: 'default-wallet',
       name: workspaceHeaders.scope === 'business' ? 'Business Cash Account' : 'Personal Wallet',
     };
+
+    const matchedCategoryRecord = categoryRecords?.find(
+      (c) => c.name.toLowerCase() === category.trim().toLowerCase() && /^[1-9]\d{0,19}$/.test(c.id)
+    );
 
     confirmInFlightRef.current = true;
     setConfirming(true);
     try {
       const sanitizedItems = cleanLineItems();
+      const roundedTotal = Math.round(parsedTotal * 100) / 100;
+      const roundedTax = parsedTax !== null ? Math.round(parsedTax * 100) / 100 : null;
+
+      if (isDbAuthenticated) {
+        // Single atomic backend $transaction: creates persisted DB transaction,
+        // decrements account balance, links document -> transactionId, and logs audit event.
+        const { document: confirmedDoc } = await confirmWorkspaceDocument(
+          workspaceHeaders,
+          doc.id,
+          {
+            merchantName: merchantName.trim(),
+            transactionDate: transactionDate.trim(),
+            totalAmount: roundedTotal,
+            taxAmount: roundedTax,
+            currency,
+            invoiceNumber: invoiceNumber.trim() || null,
+            category: category.trim(),
+            documentKind,
+            lineItems: sanitizedItems,
+            notes: notes.trim() || null,
+            accountId: effectiveAccount.id,
+            ...(matchedCategoryRecord ? { categoryId: matchedCategoryRecord.id } : {}),
+          }
+        );
+
+        await onAtomicConfirmed?.();
+        onDocumentUpdated(confirmedDoc);
+        toast.success(
+          `Confirmed & saved "${merchantName.trim()}" to ${workspaceHeaders.workspaceName}.`
+        );
+        onClose();
+        return;
+      }
+
       const created = await onConfirmCreateRecord({
         merchantName: merchantName.trim(),
         transactionDate: transactionDate.trim(),
-        totalAmount: Math.round(parsedTotal * 100) / 100,
-        taxAmount: parsedTax !== null ? Math.round(parsedTax * 100) / 100 : null,
+        totalAmount: roundedTotal,
+        taxAmount: roundedTax,
         currency,
         invoiceNumber: invoiceNumber.trim() || null,
         category: category.trim(),
-        accountId: selectedAccount.id,
-        accountName: selectedAccount.name,
+        accountId: effectiveAccount.id,
+        accountName: effectiveAccount.name,
         notes: notes.trim(),
         document: doc,
       });
@@ -319,8 +373,8 @@ export function ReceiptReviewModal({
       const { document: confirmedDoc } = await confirmWorkspaceDocument(workspaceHeaders, doc.id, {
         merchantName: merchantName.trim(),
         transactionDate: transactionDate.trim(),
-        totalAmount: Math.round(parsedTotal * 100) / 100,
-        taxAmount: parsedTax !== null ? Math.round(parsedTax * 100) / 100 : null,
+        totalAmount: roundedTotal,
+        taxAmount: roundedTax,
         currency,
         invoiceNumber: invoiceNumber.trim() || null,
         category: category.trim(),
@@ -337,7 +391,9 @@ export function ReceiptReviewModal({
       );
       onClose();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to confirm document.');
+      const msg = err instanceof Error ? err.message : 'Unable to confirm document.';
+      setErrorMsg(msg);
+      toast.error(msg);
     } finally {
       confirmInFlightRef.current = false;
       setConfirming(false);

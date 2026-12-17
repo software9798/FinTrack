@@ -162,9 +162,21 @@ export async function getAccountTransactions(
     prisma.transaction.findMany({
       where,
       include: {
-        account: { select: { id: true, name: true, accountType: true } },
+        account: { select: { id: true, name: true, accountType: true, currentBalance: true } },
         category: { select: { id: true, name: true, kind: true, colorHex: true } },
         attachments: true,
+        receiptDocuments: {
+          select: {
+            id: true,
+            fileName: true,
+            mimeType: true,
+            fileSizeBytes: true,
+            ocrStatus: true,
+            extractedVendor: true,
+            extractedAmount: true,
+            confirmedAt: true,
+          },
+        },
       },
       orderBy: [{ transactionDate: 'desc' }, { id: 'desc' }],
       skip: (options.page - 1) * options.limit,
@@ -301,9 +313,21 @@ export async function listTransactions(
     prisma.transaction.findMany({
       where,
       include: {
-        account: { select: { id: true, name: true, accountType: true } },
+        account: { select: { id: true, name: true, accountType: true, currentBalance: true } },
         category: { select: { id: true, name: true, kind: true, colorHex: true } },
         attachments: true,
+        receiptDocuments: {
+          select: {
+            id: true,
+            fileName: true,
+            mimeType: true,
+            fileSizeBytes: true,
+            ocrStatus: true,
+            extractedVendor: true,
+            extractedAmount: true,
+            confirmedAt: true,
+          },
+        },
       },
       orderBy: [{ transactionDate: 'desc' }, { id: 'desc' }],
       skip: (options.page - 1) * options.limit,
@@ -362,7 +386,6 @@ export async function createTransaction(
 
     const cleanAmount = roundMoney4(input.amount);
     const delta = computeAccountBalanceDelta(input.type, cleanAmount);
-    const nextBalance = roundMoney4(toMoneyNumber(account.currentBalance) + delta);
 
     const created = await tx.transaction.create({
       data: {
@@ -396,15 +419,18 @@ export async function createTransaction(
           : {}),
       },
       include: {
-        account: { select: { id: true, name: true, accountType: true } },
+        account: { select: { id: true, name: true, accountType: true, currentBalance: true } },
         category: { select: { id: true, name: true, kind: true, colorHex: true } },
         attachments: true,
       },
     });
 
-    await tx.account.update({
+    const updatedAccount = await tx.account.update({
       where: { id: account.id },
-      data: { currentBalance: nextBalance },
+      data: {
+        currentBalance:
+          delta >= 0 ? { increment: delta } : { decrement: roundMoney4(Math.abs(delta)) },
+      },
     });
 
     await tx.auditLog.create({
@@ -422,7 +448,15 @@ export async function createTransaction(
       },
     });
 
-    return created;
+    return {
+      ...created,
+      account: {
+        id: updatedAccount.id,
+        name: updatedAccount.name,
+        accountType: updatedAccount.accountType,
+        currentBalance: updatedAccount.currentBalance,
+      },
+    };
   });
 }
 
@@ -502,11 +536,13 @@ export async function editTransaction(
     );
 
     for (const [accId, delta] of deltas.entries()) {
-      const targetAcc = accId === existing.accountId ? existing.account : nextAccount;
-      const updatedBal = roundMoney4(toMoneyNumber(targetAcc.currentBalance) + delta);
+      if (delta === 0) continue;
       await tx.account.update({
         where: { id: accId },
-        data: { currentBalance: updatedBal },
+        data: {
+          currentBalance:
+            delta > 0 ? { increment: delta } : { decrement: roundMoney4(Math.abs(delta)) },
+        },
       });
     }
 
@@ -525,7 +561,7 @@ export async function editTransaction(
         ...(patch.notes !== undefined ? { notes: patch.notes } : {}),
       },
       include: {
-        account: { select: { id: true, name: true, accountType: true } },
+        account: { select: { id: true, name: true, accountType: true, currentBalance: true } },
         category: { select: { id: true, name: true, kind: true, colorHex: true } },
         attachments: true,
       },
@@ -590,9 +626,6 @@ export async function createInternalTransfer(
     const feeAmount = roundMoney4(input.feeAmount);
     const totalDebit = roundMoney4(amount + feeAmount);
 
-    const nextFromBalance = roundMoney4(toMoneyNumber(fromAccount.currentBalance) - totalDebit);
-    const nextToBalance = roundMoney4(toMoneyNumber(toAccount.currentBalance) + amount);
-
     const transfer = await tx.transfer.create({
       data: {
         workspaceId,
@@ -648,11 +681,11 @@ export async function createInternalTransfer(
 
     await tx.account.update({
       where: { id: fromAccount.id },
-      data: { currentBalance: nextFromBalance },
+      data: { currentBalance: { decrement: totalDebit } },
     });
     await tx.account.update({
       where: { id: toAccount.id },
-      data: { currentBalance: nextToBalance },
+      data: { currentBalance: { increment: amount } },
     });
 
     await tx.auditLog.create({
@@ -702,18 +735,25 @@ export async function voidTransaction(
       existing.type,
       toMoneyNumber(existing.amount)
     );
-    const reversedBalance = roundMoney4(
-      toMoneyNumber(existing.account.currentBalance) - originalDelta
-    );
+    const reverseDelta = roundMoney4(-originalDelta);
 
-    const updated = await tx.transaction.update({
-      where: { id: existing.id },
+    // Conditional atomic transition prevents concurrent double-void balance corruption
+    const claimed = await tx.transaction.updateMany({
+      where: { id: existing.id, workspaceId, status: { not: 'VOID' } },
       data: { status: 'VOID' },
     });
+    if (claimed.count !== 1) {
+      throw new BadRequestError('Transaction is already archived/voided.');
+    }
 
-    await tx.account.update({
+    const updatedAccount = await tx.account.update({
       where: { id: existing.accountId },
-      data: { currentBalance: reversedBalance },
+      data: {
+        currentBalance:
+          reverseDelta >= 0
+            ? { increment: reverseDelta }
+            : { decrement: roundMoney4(Math.abs(reverseDelta)) },
+      },
     });
 
     await tx.auditLog.create({
@@ -726,7 +766,16 @@ export async function voidTransaction(
       },
     });
 
-    return updated;
+    return {
+      ...existing,
+      status: 'VOID' as const,
+      account: {
+        id: updatedAccount.id,
+        name: updatedAccount.name,
+        accountType: updatedAccount.accountType,
+        currentBalance: updatedAccount.currentBalance,
+      },
+    };
   });
 }
 

@@ -455,3 +455,51 @@ test('structured Gemini and OCR diagnostic logs never leak API keys, base64 payl
     else process.env.GEMINI_API_KEY = prevKey;
   }
 });
+
+test('production gemini-3.5-flash and gemini-3.5-flash-lite model overrides are preserved cleanly and OCR defaults to 1 bounded retry', async () => {
+  await withGeminiEnv(
+    {
+      GEMINI_MODEL: 'gemini-3.5-flash',
+      GEMINI_OCR_MODEL: 'gemini-3.5-flash-lite',
+    },
+    async () => {
+      assert.equal(resolveGeminiModel('chat'), 'gemini-3.5-flash');
+      assert.equal(resolveGeminiModel('ocr'), 'gemini-3.5-flash-lite');
+
+      const health = getGeminiHealthStatus();
+      assert.equal(health.model, 'gemini-3.5-flash');
+      assert.equal(health.ocrModel, 'gemini-3.5-flash-lite');
+      assert.equal(health.configError, undefined);
+
+      // Verify default OCR maxRetries is 1 (total 2 attempts on retryable 503)
+      let attemptCount = 0;
+      let usedModel: string | undefined;
+      setGeminiClientForTesting({
+        models: {
+          async generateContent(params) {
+            attemptCount += 1;
+            usedModel = params.model;
+            throw Object.assign(new Error('Service temporarily overloaded'), { status: 503 });
+          },
+        },
+      });
+
+      await assert.rejects(
+        () =>
+          extractReceiptWithGemini({
+            fileBuffer: SAMPLE_BUFFERS['application/pdf'],
+            mimeType: 'application/pdf',
+            fileName: 'shopping_bill.pdf',
+            activeWorkspaceScope: 'personal',
+            timeoutMs: 2_000,
+            retryBaseDelayMs: 5,
+          }),
+        (err: unknown) => err instanceof GeminiServiceError && err.code === 'GEMINI_UPSTREAM_ERROR'
+      );
+
+      assert.equal(usedModel, 'gemini-3.5-flash-lite');
+      assert.equal(attemptCount, 2);
+    }
+  );
+});
+

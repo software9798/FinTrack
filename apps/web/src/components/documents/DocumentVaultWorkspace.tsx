@@ -121,6 +121,9 @@ function renderStatusLabel(status: DocumentProcessingStatus) {
 export function DocumentVaultWorkspace({ scope }: { scope: 'personal' | 'business' }) {
   const {
     user,
+    personalWorkspaceId,
+    personalDataSource,
+    refreshPersonalWorkspace,
     accounts,
     transactions,
     personalCategories,
@@ -144,13 +147,26 @@ export function DocumentVaultWorkspace({ scope }: { scope: 'personal' | 'busines
       .toLowerCase()
       .replace(/[^a-z0-9]/g, '_')
       .slice(0, 32);
+    const authWorkspaceId =
+      personalDataSource === 'mysql' && personalWorkspaceId ? personalWorkspaceId : undefined;
     return {
       scope: 'personal',
-      workspaceKey: `personal:${cleanEmail || 'default'}`,
+      workspaceKey: authWorkspaceId
+        ? `db:${authWorkspaceId}`
+        : `personal:${cleanEmail || 'default'}`,
       workspaceName: 'Personal Finance',
       currency: 'INR',
+      authWorkspaceId,
     };
-  }, [activeBusiness.currency, activeBusiness.id, activeBusiness.name, scope, user.email]);
+  }, [
+    activeBusiness.currency,
+    activeBusiness.id,
+    activeBusiness.name,
+    personalDataSource,
+    personalWorkspaceId,
+    scope,
+    user.email,
+  ]);
 
   const workspaceAccounts = useMemo(() => {
     if (scope === 'business') {
@@ -980,6 +996,13 @@ export function DocumentVaultWorkspace({ scope }: { scope: 'personal' | 'busines
         document={reviewDoc}
         workspaceHeaders={workspaceHeaders}
         availableCategories={workspaceCategories}
+        categoryRecords={
+          scope === 'personal'
+            ? personalCategories
+                .filter((c) => c.kind === 'expense')
+                .map((c) => ({ id: c.id, name: c.name }))
+            : undefined
+        }
         accounts={workspaceAccounts}
         onClose={() => setReviewDoc(null)}
         onDocumentUpdated={(updated) => {
@@ -987,6 +1010,7 @@ export function DocumentVaultWorkspace({ scope }: { scope: 'personal' | 'busines
           void loadDocuments();
         }}
         onConfirmCreateRecord={handleConfirmCreateFinancialRecord}
+        onAtomicConfirmed={scope === 'personal' ? refreshPersonalWorkspace : undefined}
       />
 
       {/* Secure Temporary Preview Modal */}

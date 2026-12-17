@@ -93,6 +93,9 @@ function createPersonalFinancePrismaAdapter(): PrismaClient {
     if (include?.attachments) {
       out.attachments = attachments.filter((a) => a.transactionId === t.id);
     }
+    if (include?.receiptDocuments) {
+      out.receiptDocuments = [];
+    }
     return out;
   };
 
@@ -421,6 +424,16 @@ function createPersonalFinancePrismaAdapter(): PrismaClient {
           updatedAt: new Date(),
         });
         return enrichTx(t, include);
+      },
+      updateMany: async ({ where, data }: any) => {
+        const matched = transactions.filter((t) => {
+          if (where?.id !== undefined && t.id !== where.id) return false;
+          return matchTxWhere(t, where);
+        });
+        for (const t of matched) {
+          Object.assign(t, data, { updatedAt: new Date() });
+        }
+        return { count: matched.length };
       },
       aggregate: async ({ where }: any) => {
         const rows = transactions.filter((t) => matchTxWhere(t, where));

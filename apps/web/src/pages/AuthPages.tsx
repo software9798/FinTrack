@@ -13,7 +13,7 @@ import { useFinanceStore } from '../hooks/useFinanceStore';
 import { ApiClientError, financeApiClient } from '../services/financeApiClient';
 
 export function LoginPage() {
-  const { signInDemo, navigate } = useFinanceStore();
+  const { completeAuthenticatedSignIn, signInDemo, navigate } = useFinanceStore();
   const [email, setEmail] = useState('saurabh.kumar@fintrack.demo');
   const [password, setPassword] = useState('FinTrack2026!');
   const [submitting, setSubmitting] = useState(false);
@@ -38,14 +38,19 @@ export function LoginPage() {
         password: parsed.data.password,
       });
       const fullName = res.data?.user.profile?.fullName || parsed.data.email;
-      signInDemo(fullName, res.data?.user.email || parsed.data.email);
+      await completeAuthenticatedSignIn(fullName, res.data?.user.email || parsed.data.email);
     } catch (err) {
       if (err instanceof ApiClientError && err.code === 'DATABASE_NOT_CONFIGURED') {
         signInDemo('Saurabh Kumar', parsed.data.email);
       } else if (err instanceof ApiClientError) {
         setErrors({ form: err.message });
       } else {
-        signInDemo('Saurabh Kumar', parsed.data.email);
+        setErrors({
+          form:
+            err instanceof Error
+              ? err.message
+              : 'Unable to reach FinTrack server. Please check your connection and try again.',
+        });
       }
     } finally {
       setSubmitting(false);
@@ -140,7 +145,7 @@ export function LoginPage() {
 }
 
 export function RegisterPage() {
-  const { signInDemo, navigate } = useFinanceStore();
+  const { completeAuthenticatedSignIn, signInDemo, navigate } = useFinanceStore();
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -172,7 +177,7 @@ export function RegisterPage() {
         email: parsed.data.email,
         password: parsed.data.password,
       });
-      signInDemo(
+      await completeAuthenticatedSignIn(
         res.data?.user.profile?.fullName || parsed.data.fullName,
         res.data?.user.email || parsed.data.email
       );
@@ -182,7 +187,12 @@ export function RegisterPage() {
       } else if (err instanceof ApiClientError) {
         setErrors({ form: err.message });
       } else {
-        signInDemo(parsed.data.fullName, parsed.data.email);
+        setErrors({
+          form:
+            err instanceof Error
+              ? err.message
+              : 'Unable to reach FinTrack server. Please check your connection and try again.',
+        });
       }
     } finally {
       setSubmitting(false);

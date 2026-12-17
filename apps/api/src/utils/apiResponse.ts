@@ -38,6 +38,7 @@ export function serializeForJson<T>(value: T): unknown {
 
 export interface ApiMeta {
   timestamp: string;
+  requestId?: string;
   pagination?: {
     page: number;
     limit: number;
@@ -47,14 +48,21 @@ export interface ApiMeta {
   [key: string]: unknown;
 }
 
+function getResponseRequestId(res: Response): string | undefined {
+  const raw = res.locals?.requestId;
+  return typeof raw === 'string' && raw.length > 0 ? raw : undefined;
+}
+
 export function sendSuccess<T>(
   res: Response,
   data: T,
   statusCode = 200,
   extraMeta?: Record<string, unknown>
 ): void {
+  const requestId = getResponseRequestId(res);
   const meta: ApiMeta = {
     timestamp: new Date().toISOString(),
+    ...(requestId ? { requestId } : {}),
     ...extraMeta,
   };
   res.status(statusCode).json({
@@ -96,6 +104,7 @@ export function sendError(
   message: string,
   details?: unknown
 ): void {
+  const requestId = getResponseRequestId(res);
   res.status(statusCode).json({
     success: false,
     error: {
@@ -105,6 +114,7 @@ export function sendError(
     },
     meta: {
       timestamp: new Date().toISOString(),
+      ...(requestId ? { requestId } : {}),
     },
   });
 }

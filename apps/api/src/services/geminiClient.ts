@@ -606,11 +606,11 @@ export async function generateGeminiStructuredJsonWithRetry(params: {
       break;
     }
 
-    // Give the primary attempt the bulk of the OCR timeout budget (e.g. ~70% of 90s = 63s)
-    // so slow PDFs succeed on attempt 1 while leaving room for a transient retry if needed.
+    // Give the primary attempt the bulk of the OCR timeout budget (e.g. ~78% of 90s = ~70s)
+    // so multi-page shopping bill PDFs finish on attempt 1 while still leaving bounded room for a transient retry.
     const attemptTimeoutMs =
       attempt < maxRetries
-        ? Math.max(minRemainingForRetry, Math.round(remainingBudgetMs * 0.72))
+        ? Math.max(minRemainingForRetry, Math.round(remainingBudgetMs * 0.78))
         : Math.max(minRemainingForRetry, remainingBudgetMs);
 
     const attemptStartedAt = Date.now();
