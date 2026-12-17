@@ -1,0 +1,857 @@
+# FINTRACK — COMPLETE PRODUCTION AUDIT, BUG FIXING, SECURITY HARDENING & END-TO-END STABILIZATION
+
+Act as a senior full-stack software architect, fintech engineer, database specialist, AI engineer, DevOps engineer, cybersecurity specialist, and QA automation engineer.
+
+Perform a comprehensive end-to-end audit and stabilization of the entire FinTrack v2.4.0 application.
+
+Do not simply provide recommendations or a theoretical report. Inspect the existing source code, identify actual root causes, implement necessary fixes, and verify them through automated testing.
+
+The objective is to make FinTrack a reliable, secure, financially consistent, production-ready Personal and Business Finance Management System.
+
+## 1. Existing Production Architecture
+
+Preserve the current architecture:
+
+- Frontend: React, Vite, TypeScript, Tailwind CSS
+- Frontend hosting: Vercel
+- Backend: Node.js, Express.js, TypeScript
+- Backend hosting: Render
+- ORM: Prisma
+- Database: TiDB Cloud Starter, MySQL-compatible
+- AI analytics: Python FastAPI on Render
+- Private document storage: Supabase S3-compatible Storage
+- Generative AI: Google Gemini API
+- GitHub repository: software9798/FinTrack
+- Production branch: main
+- CI/CD: GitHub Actions
+
+Production URLs:
+
+- Frontend: https://fin-track-ten-theta.vercel.app
+- Backend: https://fintrack-api-mvmc.onrender.com
+- AI Analytics: https://fintrack-ai-analytics.onrender.com
+
+Preserve the free-tier deployment architecture. Do not introduce paid infrastructure or unnecessarily replace existing technologies.
+
+## 2. Known Production Problems
+
+Investigate and permanently resolve all confirmed issues, including:
+
+- Transactions successfully created but not appearing on the Dashboard.
+- Dashboard income, expenses, charts, recent transactions and account balances not synchronizing correctly.
+- Previous receipt confirmation success followed by "Request validation failed."
+- Previous transactions disappearing after logout and subsequent login.
+- Account balances and uploaded receipt PDFs remaining while associated transactions were missing.
+- Intermittent Gemini OCR request timeouts.
+- Potential historical financial inconsistencies caused by previous failed transaction operations.
+- Potential stale frontend state, incomplete API hydration, invalid identifiers, duplicate requests and inconsistent workspace filters.
+- Obsolete Railway deployment configuration or integration references.
+
+Do not assume that previously reported fixes are correct. Inspect and regression-test them without removing working functionality.
+
+## 3. Complete Repository Audit
+
+Inspect the entire repository, including:
+
+- Frontend pages and components
+- React hooks and global state management
+- API clients
+- Backend controllers
+- Routes and middleware
+- Business logic services
+- Prisma schema and migrations
+- Authentication and authorization
+- Financial calculations
+- Python AI analytics
+- Gemini integration
+- Private document storage
+- Environment configuration
+- Deployment configuration
+- GitHub Actions workflows
+- Unit and integration tests
+
+Identify broken features, incomplete implementations, unused endpoints, duplicated logic, incorrect assumptions, hardcoded financial values, race conditions, stale caches, missing error handling and inconsistent API contracts.
+
+Create an internal issue inventory classified as Critical, High, Medium and Low severity.
+
+Prioritize financial integrity, data persistence, security and core functionality before cosmetic improvements.
+
+## 4. Dashboard Synchronization — Critical Priority
+
+Completely audit the Personal and Business dashboards.
+
+Ensure every dashboard component uses authoritative persisted financial data.
+
+Verify:
+
+- All Overview dashboard
+- Total income
+- Total expenses
+- Available balance
+- Account balances
+- Net worth
+- Savings
+- Recent transactions
+- Monthly financial overview
+- Income and expense charts
+- Cash flow
+- Category-wise spending
+- Budget utilization
+- Financial health indicators
+- Upcoming payments
+- AI financial insights
+
+Inspect personalDashboardService.ts, useFinanceStore.tsx, dashboard components, transaction services and related API endpoints.
+
+Ensure successful financial mutations immediately trigger appropriate state updates and authoritative backend refreshes.
+
+Cover transaction creation, editing, voiding, transfers, receipt confirmation, account changes and budget changes.
+
+Check date ranges, timezones, pagination, transaction status, category filters, account filters and workspace IDs.
+
+Prevent stale requests from overwriting newer state.
+
+Do not silently display zero balances or empty transaction lists when an API request fails.
+
+Distinguish loading, empty, error and successful states.
+
+Dashboard values must match the persisted ledger for the selected workspace, currency and date range.
+
+## 5. Transaction Management
+
+Audit all transaction workflows:
+
+- Manual income
+- Manual expenses
+- Receipt-generated transactions
+- Recurring transactions
+- Internal account transfers
+- Transaction editing
+- Transaction voiding or deletion
+- Transaction categorization
+- Search and filters
+- Pagination
+- Attachments
+- Transaction details
+- Export functionality
+
+Ensure every successful transaction is persisted in TiDB before showing a success notification.
+
+Use actual database-generated identifiers.
+
+Never use temporary client-generated IDs as persisted account, transaction or category identifiers.
+
+Ensure transactions remain available after:
+
+- Page refresh
+- Hard refresh
+- Browser restart
+- Logout and login
+- Session restoration
+- Workspace switching
+- Backend restart
+- Frontend redeployment
+
+Prevent duplicate transactions caused by repeated clicks, network retries or concurrent requests.
+
+## 6. Financial Integrity and Accounting Consistency
+
+Treat financial integrity as a critical production requirement.
+
+Verify:
+
+- Opening balances
+- Income and expense calculations
+- Current account balances
+- Transfers between accounts
+- Transfer fees
+- Refunds
+- Transaction reversals
+- Savings
+- Budget calculations
+- Credit and liability balances
+- Business receivables and payables
+- Invoice payments
+- Financial reports
+
+Use precise decimal arithmetic for money. Avoid unsafe floating-point calculations.
+
+Preserve DECIMAL(19,4) database precision and consistent currency rounding.
+
+Use atomic database transactions for operations that modify multiple financial records.
+
+A transaction must never update an account balance without creating or updating its corresponding ledger record.
+
+Internal transfers must not be incorrectly counted as income or expenses.
+
+Ensure transaction edits correctly reverse previous financial effects before applying new effects.
+
+Implement concurrency-safe idempotency and rollback behavior.
+
+Never show success before the required database operations have committed.
+
+## 7. Historical Data Reconciliation
+
+Inspect the existing reconciliationService.ts, reconciliationAudit.ts and authenticated reconciliation endpoint.
+
+Verify that the read-only audit correctly detects:
+
+- Account balance drift
+- Confirmed receipts missing transactions
+- Orphaned transaction references
+- Duplicate receipt confirmations
+- Incorrect transaction amounts
+- Missing account references
+- Invalid workspace associations
+- Broken document links
+- Inconsistent invoice payment records
+
+Provide a safe reconciliation workflow for records affected by earlier application bugs.
+
+Do not automatically modify production financial records.
+
+Do not blindly recreate missing transactions or re-confirm historical receipts.
+
+Provide a dry-run repair plan showing proposed changes and their financial effects.
+
+Any actual production repair must require explicit approval, appropriate authorization, an audit trail and a recovery strategy.
+
+## 8. Receipt Scanner and Document Vault
+
+Audit the complete document lifecycle:
+
+Upload → Private Storage → OCR → Review → Confirmation → Transaction → Linked Receipt.
+
+Verify:
+
+- PDF uploads
+- JPG, JPEG and PNG uploads
+- MIME type validation
+- File size validation
+- Upload progress
+- Secure private storage
+- Gemini OCR extraction
+- Merchant detection
+- Invoice number extraction
+- Date extraction
+- Tax extraction
+- Total amount extraction
+- Payment method detection
+- Category suggestions
+- Manual field corrections
+- Receipt confirmation
+- Document preview
+- PDF preview
+- Image preview
+- Download
+- Signed URL expiration
+- Archive and restore
+- Retry OCR
+- Document-to-transaction linkage
+
+Use one authoritative, authenticated, Prisma-backed receipt confirmation workflow.
+
+Ensure receipt confirmation, transaction creation, balance updates, document linkage and audit logging are atomic.
+
+Prevent duplicate confirmation and double deduction.
+
+Handle expired signed URLs and interrupted uploads gracefully.
+
+Never expose private documents through public buckets or unauthorized endpoints.
+
+Ensure receipts and their linked transactions remain available after logout and login.
+
+## 9. Gemini AI Integration
+
+Audit all Gemini-powered functionality.
+
+Preserve the currently configured working models unless live compatibility checks demonstrate a necessary change:
+
+GEMINI_MODEL=gemini-3.5-flash
+
+GEMINI_OCR_MODEL=gemini-3.5-flash-lite
+
+GEMINI_TIMEOUT_MS=25000
+
+GEMINI_OCR_TIMEOUT_MS=90000
+
+Verify:
+
+- AI Finance Assistant
+- Receipt OCR
+- Expense categorization
+- Financial recommendations
+- Budget recommendations
+- Financial summaries
+- Spending insights
+- Business insights
+- Context-aware financial questions
+
+Implement appropriate request timeouts, bounded retries, cancellation, rate-limit handling and circuit breakers.
+
+Avoid overlapping or unbounded retry loops.
+
+Coordinate frontend, backend and upstream timeout budgets.
+
+Distinguish authentication failures, quota exhaustion, invalid models, malformed responses, network errors and actual upstream timeouts.
+
+Validate structured AI responses before use.
+
+Do not fabricate missing receipt values or financial records.
+
+AI-generated recommendations must never directly modify financial records without explicit user confirmation.
+
+Do not expose Gemini API keys to the browser.
+
+Minimize sensitive financial information sent to external AI providers.
+
+Treat uploaded documents and user-supplied content as untrusted data, including potential prompt injection.
+
+## 10. Python FastAPI AI Analytics
+
+Audit the Python analytics service and its integration with the Express API.
+
+Verify:
+
+- Cash flow forecasting
+- Expense prediction
+- Anomaly detection
+- Spending patterns
+- Budget recommendations
+- Financial health analysis
+- Business analytics
+
+Check request and response schemas, authentication, timeouts, input validation, service availability and fallback behavior.
+
+Handle Render free-tier cold starts gracefully.
+
+When analytics is unavailable, provide an accurate unavailable state or clearly labeled deterministic fallback.
+
+Never display fabricated AI predictions as real model results.
+
+Ensure core finance functionality remains operational when AI services are unavailable.
+
+## 11. Authentication and Session Management
+
+Audit:
+
+- Registration
+- Login
+- Logout
+- Session restoration
+- Password hashing
+- Password reset
+- Email verification, if implemented
+- Session expiration
+- Protected routes
+- Unauthorized access handling
+- Authentication cookies
+- Cross-origin requests
+
+Ensure logout revokes the backend session and clears sensitive frontend state.
+
+Ensure subsequent login hydrates financial data from TiDB rather than demo state or empty localStorage.
+
+Verify correct handling of 401, 403 and expired sessions.
+
+Review cookie security, Secure, HttpOnly, SameSite, CORS and CSRF protection for the Vercel-to-Render architecture.
+
+Never weaken authentication to resolve cross-origin problems.
+
+Ensure users cannot access another user's data through manipulated identifiers.
+
+## 12. Personal and Business Workspace Management
+
+Preserve the intended product architecture:
+
+- Personal workspace as the default after normal login.
+- All Overview as the default dashboard.
+- Business workspace accessible through workspace switching.
+- Separate company login where supported.
+
+Verify:
+
+- Workspace creation
+- Workspace switching
+- Personal and Business isolation
+- Company profiles
+- User membership
+- Role-based permissions
+- Business employee access
+- Owner and administrator permissions
+
+Every database query and mutation must enforce authenticated workspace membership.
+
+Do not rely solely on frontend workspace filtering.
+
+Ensure switching workspaces cannot display cached financial data belonging to another workspace.
+
+## 13. Personal Finance Module Audit
+
+Audit every existing Personal Finance feature:
+
+- Dashboard
+- Accounts
+- Transactions
+- Income management
+- Expense management
+- Categories
+- Budgets
+- Savings goals
+- Bills and reminders
+- Recurring payments
+- Investments
+- Loans and liabilities
+- Document Vault
+- Financial reports
+- AI Finance Assistant
+- Profile and settings
+
+For every implemented feature, verify create, read, update and applicable delete operations, persistence, validation, authorization and dashboard synchronization.
+
+Identify partially implemented features and complete them where the existing product requirements and schema support doing so.
+
+Do not introduce unrelated features merely to expand scope.
+
+## 14. Business Finance Module Audit
+
+Audit all existing Business Finance functionality:
+
+- Business dashboard
+- Business accounts
+- Income and expenses
+- Customers
+- Vendors
+- Invoices
+- Invoice payments
+- Bills
+- Accounts receivable
+- Accounts payable
+- Cash flow
+- Profit and loss
+- Tax and GST-related functionality
+- Business budgets
+- Business documents
+- Business financial reports
+- AI business analytics
+- Team and permission management
+
+Verify invoice totals, taxes, discounts, partial payments, outstanding balances and payment statuses.
+
+Prevent duplicate invoice payments and inconsistent receivable or payable balances.
+
+Ensure Business Finance operations never affect Personal Finance accounts unless an explicitly supported and authorized workflow permits it.
+
+Clearly distinguish implemented functionality from features that are only placeholders.
+
+## 15. Database and Prisma Audit
+
+Inspect the complete Prisma schema and migration history.
+
+Verify:
+
+- Primary and foreign keys
+- Unique constraints
+- Required indexes
+- Decimal precision
+- Workspace relationships
+- Referential integrity
+- Cascading behavior
+- Nullable fields
+- Default values
+- Database-generated IDs
+- Query performance
+- Connection management
+- TLS configuration
+
+Ensure compatibility with both MySQL 8.4 LTS and TiDB Cloud.
+
+Review the existing migration history for duplicate columns, indexes and foreign key names.
+
+Do not rewrite already-applied production migrations.
+
+Do not use destructive schema resets.
+
+Do not execute prisma migrate reset or destructive db push against production.
+
+If a schema change is genuinely necessary, create a new non-destructive migration and test it against both a fresh database and an existing migrated database.
+
+Provide migration and recovery instructions.
+
+## 16. API Reliability and Contract Validation
+
+Audit every API endpoint.
+
+Verify:
+
+- Request payload validation
+- Response schema consistency
+- Correct HTTP status codes
+- Authentication
+- Workspace authorization
+- Pagination
+- Filtering
+- Error handling
+- Idempotency
+- Rate limiting
+- Request cancellation
+- Database failure handling
+
+Fix frontend/backend schema mismatches.
+
+Preserve structured request correlation IDs.
+
+Provide useful field-level validation errors without exposing sensitive data.
+
+Ensure frontend error messages accurately describe the failed operation.
+
+Do not display contradictory success and failure notifications for the same operation.
+
+A committed mutation followed by a failed refresh must be reported as a synchronization failure, not as a failed financial transaction.
+
+## 17. Frontend Quality and User Experience
+
+Audit the entire user interface.
+
+Verify:
+
+- Responsive desktop, tablet and mobile layouts
+- Navigation
+- Sidebar
+- Dashboard widgets
+- Forms
+- Modals
+- Dropdowns
+- Tables
+- Search
+- Filters
+- Pagination
+- Date pickers
+- Charts
+- Notifications
+- Loading indicators
+- Empty states
+- Error states
+- Accessibility
+- Keyboard navigation
+- Dark and light themes, where implemented
+
+Fix broken buttons, non-functional controls, duplicate requests, layout overflow, incorrect labels, stale data and inconsistent form behavior.
+
+Disable submission controls while mutations are in progress.
+
+Preserve the existing visual identity and functional design.
+
+Do not perform an unnecessary complete redesign.
+
+## 18. Security Hardening
+
+Perform a comprehensive security review covering:
+
+- SQL injection
+- Cross-site scripting
+- CSRF
+- Broken access control
+- IDOR
+- Authentication bypass
+- Session hijacking
+- Mass assignment
+- File upload vulnerabilities
+- Path traversal
+- SSRF
+- Rate-limit bypass
+- Sensitive information disclosure
+- Dependency vulnerabilities
+- AI prompt injection
+- Cross-workspace data leakage
+
+Verify secrets are stored exclusively in server-side environment variables.
+
+Scan the repository, build artifacts and Git history where accessible for accidentally exposed credentials.
+
+Do not print discovered secret values.
+
+Recommend rotation of exposed credentials without automatically invalidating production credentials.
+
+Review signed document URL expiration and access controls.
+
+Ensure logs do not contain API keys, database passwords, session cookies, signed URLs or sensitive financial information.
+
+## 19. Reports and Export Functionality
+
+Verify all implemented reports and exports:
+
+- Transaction reports
+- Income and expense reports
+- Account statements
+- Budget reports
+- Cash flow reports
+- Profit and loss reports
+- Invoice reports
+- Business financial summaries
+- PDF exports
+- Excel exports
+- CSV exports
+
+Ensure exported totals match the authoritative database records for the selected filters.
+
+Verify dates, currency formatting, document generation and download behavior.
+
+Protect against unauthorized report access and spreadsheet formula injection.
+
+## 20. Performance and Free-Tier Optimization
+
+Optimize FinTrack for the existing free-tier infrastructure.
+
+Investigate:
+
+- Render cold starts
+- Database connection usage
+- Slow queries
+- N+1 database queries
+- Missing indexes
+- Excessive API requests
+- Duplicate frontend fetching
+- Unnecessary React re-renders
+- Large frontend bundles
+- Memory consumption
+- AI request latency
+- Document upload performance
+
+Implement justified optimizations without weakening correctness or security.
+
+Use appropriate pagination, lazy loading, request deduplication and query optimization.
+
+Avoid indefinite caching of mutable financial data.
+
+Do not introduce paid caching services or artificial keep-alive traffic to bypass hosting limits.
+
+## 21. Deployment and Environment Configuration
+
+Audit:
+
+- render.yaml
+- vercel.json
+- package.json
+- package-lock.json
+- .env.example
+- Dockerfile
+- Python requirements
+- GitHub Actions workflows
+- Build commands
+- Start commands
+- Health and readiness endpoints
+
+Preserve the existing production services.
+
+Ensure Vercel, Render, TiDB, Supabase and Gemini configuration remain compatible.
+
+Verify environment variable names against actual source-code usage.
+
+Do not rename working environment variables unnecessarily.
+
+Never expose server-side secrets through VITE-prefixed variables.
+
+Identify obsolete Railway deployment configuration and references.
+
+Remove obsolete active deployment triggers only where confirmed unnecessary.
+
+Do not delete external Railway projects, revoke integrations or modify external hosting accounts without explicit authorization.
+
+Provide manual cleanup instructions for obsolete Railway GitHub integration if required.
+
+## 22. Comprehensive Automated Testing
+
+Run all existing tests and add meaningful regression tests.
+
+Cover:
+
+### Financial Tests
+- Manual income and expense creation
+- Transaction persistence
+- Dashboard synchronization
+- Account balance consistency
+- Transaction editing and voiding
+- Internal transfers
+- Duplicate prevention
+- Decimal precision
+- Database rollback
+- Budget utilization
+- Invoice payments
+- Reconciliation
+
+### Receipt Tests
+- PDF upload
+- Image upload
+- OCR success
+- OCR timeout
+- Invalid AI response
+- Receipt review
+- Atomic confirmation
+- Duplicate confirmation
+- Document linkage
+- Private preview
+- Signed URL expiration
+
+### Authentication Tests
+- Registration
+- Login
+- Logout
+- Session revocation
+- Session restoration
+- Expired sessions
+- Unauthorized access
+- Cross-user isolation
+- Personal and Business isolation
+
+### Frontend Tests
+- Dashboard refresh after transaction creation
+- Dashboard refresh after receipt confirmation
+- Transaction history after reload
+- Transaction history after logout and login
+- Workspace switching
+- Form validation
+- API error handling
+- Loading and empty states
+
+### Infrastructure Tests
+- MySQL 8.4 migration compatibility
+- TiDB migration compatibility
+- Production frontend build
+- Express API startup
+- FastAPI startup
+- Docker build
+- Health and readiness endpoints
+- Environment validation
+- Dependency security checks
+
+Use isolated test databases and mocked external services where appropriate.
+
+Do not use production customer data or production credentials for automated tests.
+
+Never remove, skip, weaken or modify assertions simply to make failing tests pass.
+
+Do not fabricate test results.
+
+Clearly identify tests that were executed, tests that passed, tests that failed and tests that could not be executed.
+
+## 23. End-to-End Acceptance Criteria
+
+The application must satisfy the following verified workflows:
+
+### Workflow A — Manual Transaction
+
+Login → Add Account → Add Income → Add Expense → Verify Transactions → Verify Dashboard → Refresh → Logout → Login → Verify Persistence.
+
+### Workflow B — Receipt Transaction
+
+Login → Upload Receipt → OCR → Review → Select Account → Confirm → Verify Transaction → Verify Balance → Verify Dashboard → Preview Linked PDF → Logout → Login → Verify Persistence.
+
+### Workflow C — Business Finance
+
+Switch to Business → Create Customer → Create Invoice → Record Payment → Verify Outstanding Balance → Verify Business Dashboard → Verify Reports → Verify Personal Workspace Isolation.
+
+### Workflow D — Failure Recovery
+
+Simulate network interruption, database failure, expired session, Gemini timeout and analytics unavailability.
+
+Verify accurate error handling, financial rollback where applicable, retry safety and recovery without data corruption.
+
+### Workflow E — Historical Reconciliation
+
+Run the read-only reconciliation audit and verify detection of historical balance drift and missing transaction links.
+
+Do not modify historical production data automatically.
+
+## 24. Strict Non-Negotiable Rules
+
+- Do not reset the production database.
+- Do not delete existing user data.
+- Do not overwrite historical financial records without authorization.
+- Do not expose credentials.
+- Do not disable authentication or authorization.
+- Do not weaken validation to suppress errors.
+- Do not replace real backend operations with mock implementations.
+- Do not use localStorage as the authoritative financial database.
+- Do not show fake success notifications.
+- Do not introduce paid services.
+- Do not unnecessarily change the technology stack.
+- Do not remove existing working features.
+- Do not create unnecessary database migrations.
+- Do not claim live production verification when only mocked tests were executed.
+- Do not claim the project is completely bug-free without supporting evidence.
+- Do not push, deploy or modify external production services without the required authorization.
+
+## 25. Final Verification Commands
+
+Inspect package.json and use the actual available project scripts.
+
+Run all applicable commands, including:
+
+npm ci
+
+npm run db:generate
+
+npm run db:validate
+
+npm run test:unit
+
+npm run test:integration
+
+npm run lint
+
+npm run build
+
+npm audit --omit=dev --audit-level=high
+
+Run existing MySQL, TiDB, Python, Docker and CI verification workflows where the environment supports them.
+
+If a command cannot run, explain the exact blocker instead of claiming success.
+
+## 26. Required Final Report
+
+After implementing the fixes, provide a structured report containing:
+
+1. Executive summary.
+2. Complete issue inventory with severity.
+3. Confirmed root causes.
+4. Issues fixed.
+5. Remaining unresolved issues.
+6. Modified and added files.
+7. Frontend improvements.
+8. Backend improvements.
+9. Database and migration changes.
+10. Dashboard synchronization fixes.
+11. Financial integrity improvements.
+12. Receipt and OCR improvements.
+13. AI analytics improvements.
+14. Authentication and security improvements.
+15. Performance improvements.
+16. Personal Finance module status.
+17. Business Finance module status.
+18. Actual automated test results.
+19. Tests not executed and reasons.
+20. Dependency vulnerability findings.
+21. Historical reconciliation strategy.
+22. Environment variable changes, if required.
+23. GitHub commit and CI instructions.
+24. Exact Render and Vercel redeployment instructions.
+25. Rollback and recovery instructions.
+26. Live production verification checklist.
+27. Remaining limitations and risks.
+
+For every major fix, provide the affected file paths and evidence demonstrating the fix.
+
+## FINAL EXECUTION INSTRUCTION
+
+Begin with a complete repository inspection.
+
+Prioritize critical financial data persistence, Dashboard synchronization, authentication, authorization and financial consistency issues.
+
+Implement fixes systematically, preserve existing working features, and run regression tests after each major group of changes.
+
+Continue until all identified and reproducible issues within the existing application scope have been addressed, or clearly document any remaining blockers.
+
+Do not stop after fixing only the Dashboard issue.
+
+The final result must be a stable, maintainable, secure and financially consistent FinTrack application, with verified functionality and clear production deployment instructions.

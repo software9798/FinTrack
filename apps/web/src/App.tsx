@@ -59,7 +59,7 @@ import {
 import { TransactionsPage } from './pages/TransactionsPage';
 
 function FinTrackRouter() {
-  const { route, theme, isAuthenticated } = useFinanceStore();
+  const { route, theme, isAuthenticated, authChecking } = useFinanceStore();
 
   const renderPage = () => {
     switch (route) {
@@ -193,6 +193,22 @@ function FinTrackRouter() {
     return (
       <>
         <VerifyEmailPage />
+        <Toaster position="bottom-right" theme={theme} richColors />
+      </>
+    );
+  }
+
+  if (authChecking) {
+    return (
+      <>
+        <div className="fintrack-canvas flex min-h-screen items-center justify-center bg-slate-50 px-4 text-slate-800 dark:bg-[#070B1E] dark:text-slate-100">
+          <div className="flex flex-col items-center gap-3 rounded-2xl border border-slate-200/80 bg-white px-8 py-7 shadow-xl dark:border-violet-400/20 dark:bg-[#0E1430]">
+            <div className="h-8 w-8 animate-spin rounded-full border-2 border-violet-500 border-t-transparent" />
+            <p className="text-sm font-medium text-slate-600 dark:text-slate-300">
+              Verifying workspace session...
+            </p>
+          </div>
+        </div>
         <Toaster position="bottom-right" theme={theme} richColors />
       </>
     );

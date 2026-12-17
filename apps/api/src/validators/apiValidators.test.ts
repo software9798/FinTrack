@@ -92,4 +92,24 @@ test('createPaymentApiSchema requires either invoiceId or billId', () => {
     paymentDate: '2026-11-28',
   });
   assert.equal(missingTarget.success, false);
+
+  const dualTarget = createPaymentApiSchema.safeParse({
+    invoiceId: '10',
+    billId: '20',
+    accountId: '1',
+    direction: 'INBOUND',
+    paymentMethod: 'BANK_TRANSFER',
+    amount: 50000,
+    paymentDate: '2026-11-28',
+  });
+  assert.equal(dualTarget.success, false);
+
+  const nonFinite = createTransactionApiSchema.safeParse({
+    accountId: '1',
+    type: 'EXPENSE',
+    amount: Number.POSITIVE_INFINITY,
+    transactionDate: '2026-11-28',
+    description: 'Bad amount',
+  });
+  assert.equal(nonFinite.success, false);
 });

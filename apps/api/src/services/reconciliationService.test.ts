@@ -3,7 +3,10 @@ import test from 'node:test';
 import {
   evaluateWorkspaceConsistency,
   type ReconciliationAccountInput,
+  type ReconciliationBillInput,
   type ReconciliationDocumentInput,
+  type ReconciliationInvoiceInput,
+  type ReconciliationPaymentInput,
   type ReconciliationTransactionInput,
   type ReconciliationTransferInput,
 } from './reconciliationService';
@@ -16,6 +19,9 @@ interface TestSnapshot {
   transactions: ReconciliationTransactionInput[];
   transfers: ReconciliationTransferInput[];
   documents: ReconciliationDocumentInput[];
+  invoices?: ReconciliationInvoiceInput[];
+  payments?: ReconciliationPaymentInput[];
+  bills?: ReconciliationBillInput[];
 }
 
 function buildBaseSnapshot(overrides?: Partial<TestSnapshot>): TestSnapshot {
@@ -271,4 +277,95 @@ test('evaluateWorkspaceConsistency flags orphaned transactions referencing unkno
   assert.equal(report.summary.transactionLinkIssuesCount, 1);
   assert.equal(report.isConsistent, false);
   assert.equal(report.transactionLinkIssues[0].issueCode, 'MISSING_ACCOUNT_REFERENCE');
+});
+
+test('evaluateWorkspaceConsistency detects duplicate confirmed receipts, invoice sum/status mismatches, orphaned payment links, and emits non-mutating dryRunRepairPlan', () => {
+  const snapshot = buildBaseSnapshot({
+    documents: [
+      {
+        id: '400',
+        fileName: 'shopping_bill.pdf',
+        ocrStatus: 'CONFIRMED',
+        extractedAmount: 450.75,
+        transactionId: '201',
+        confirmedAt: '2026-12-10T10:00:00.000Z',
+        sha256Hash: 'abc123hash',
+        isArchived: false,
+      },
+      {
+        id: '402',
+        fileName: 'shopping_bill_copy.pdf',
+        ocrStatus: 'CONFIRMED',
+        extractedAmount: 450.75,
+        transactionId: '201',
+        confirmedAt: '2026-12-10T10:05:00.000Z',
+        sha256Hash: 'abc123hash',
+        isArchived: false,
+      },
+    ],
+    invoices: [
+      {
+        id: '500',
+        invoiceNumber: 'INV-2026-001',
+        status: 'PAID',
+        totalAmount: 1000,
+        amountPaid: 400, // Mismatch vs computed 500 AND < 1000 while status is PAID
+        balanceDue: 600, // Mismatch vs expected 500
+      },
+      {
+        id: '501',
+        invoiceNumber: 'INV-2026-002',
+        status: 'PARTIALLY_PAID',
+        totalAmount: 500,
+        amountPaid: 200,
+        balanceDue: 300,
+      },
+    ],
+    payments: [
+      {
+        id: '600',
+        invoiceId: '500',
+        billId: null,
+        accountId: '100',
+        transactionId: '200',
+        direction: 'INBOUND',
+        amount: 500,
+        status: 'COMPLETED',
+      },
+      {
+        id: '601',
+        invoiceId: '501',
+        billId: null,
+        accountId: '100',
+        transactionId: '200',
+        direction: 'INBOUND',
+        amount: 200,
+        status: 'COMPLETED',
+      },
+      {
+        id: '602',
+        invoiceId: '99999', // Orphaned invoice ref
+        billId: null,
+        accountId: '88888', // Orphaned account ref
+        transactionId: '77777', // Orphaned tx ref
+        direction: 'INBOUND',
+        amount: 100,
+        status: 'COMPLETED',
+      },
+    ],
+  });
+
+  const report = evaluateWorkspaceConsistency(snapshot);
+  assert.equal(report.readOnly, true);
+  assert.equal(report.isConsistent, false);
+  assert.ok(report.documentIssues.some((d) => d.issueCode === 'DUPLICATE_CONFIRMED_RECEIPT'));
+  assert.ok(report.invoiceIssues.some((i) => i.issueCode === 'INVOICE_PAYMENT_SUM_MISMATCH'));
+  assert.ok(report.invoiceIssues.some((i) => i.issueCode === 'INVOICE_BALANCE_SUM_MISMATCH'));
+  assert.ok(report.invoiceIssues.some((i) => i.issueCode === 'INVOICE_STATUS_MISMATCH'));
+  assert.equal(report.summary.paymentLinkIssuesCount, 3);
+  assert.ok(report.dryRunRepairPlan.length >= 4);
+  for (const action of report.dryRunRepairPlan) {
+    assert.equal(action.autoApplied, false);
+    assert.equal(action.requiresManualReview, true);
+  }
 });

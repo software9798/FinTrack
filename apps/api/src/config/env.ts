@@ -432,7 +432,7 @@ export function loadServerEnv(): ServerEnv {
     origins.push(normalizedAppUrl);
   }
 
-  // Render & Railway inject PORT dynamically; always prioritize PORT over API_PORT
+  // Render injects PORT dynamically; always prioritize PORT over API_PORT
   const resolvedPort = Number(process.env.PORT || process.env.API_PORT || 4000);
 
   return {

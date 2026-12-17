@@ -60,6 +60,9 @@ export function BusinessBillsPage() {
   const [editingBill, setEditingBill] = useState<BusinessBill | null>(null);
   const [payingBill, setPayingBill] = useState<BusinessBill | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<BusinessBill | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [payingSubmitting, setPayingSubmitting] = useState(false);
+  const [togglingBillId, setTogglingBillId] = useState<string | null>(null);
 
   // Add/Edit form fields
   const [entryType, setEntryType] = useState<BusinessBillEntryType>('vendor_bill');
@@ -141,8 +144,9 @@ export function BusinessBillsPage() {
     setFormOpen(true);
   };
 
-  const handleSaveBill = (e: React.FormEvent) => {
+  const handleSaveBill = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     const amt = Number(amount);
     if (title.trim().length < 2 || vendorName.trim().length < 2) {
       toast.error('Title and vendor name are required.');
@@ -153,47 +157,69 @@ export function BusinessBillsPage() {
       return;
     }
 
-    if (editingBill) {
-      updateBusinessBill(editingBill.id, {
-        entryType,
-        vendorId: vendorId || undefined,
-        vendorName: vendorName.trim(),
-        title: title.trim(),
-        category,
-        referenceNo: referenceNo.trim() || undefined,
-        amount: amt,
-        dueDate,
-        autopay,
-        notes: notes.trim() || undefined,
-      });
-    } else {
-      addBusinessBill({
-        entryType,
-        vendorId: vendorId || undefined,
-        vendorName: vendorName.trim(),
-        title: title.trim(),
-        category,
-        referenceNo: referenceNo.trim() || undefined,
-        amount: amt,
-        dueDate,
-        autopay,
-        notes: notes.trim() || undefined,
-      });
+    setSubmitting(true);
+    try {
+      const ok = editingBill
+        ? await updateBusinessBill(editingBill.id, {
+            entryType,
+            vendorId: vendorId || undefined,
+            vendorName: vendorName.trim(),
+            title: title.trim(),
+            category,
+            referenceNo: referenceNo.trim() || undefined,
+            amount: amt,
+            dueDate,
+            autopay,
+            notes: notes.trim() || undefined,
+          })
+        : await addBusinessBill({
+            entryType,
+            vendorId: vendorId || undefined,
+            vendorName: vendorName.trim(),
+            title: title.trim(),
+            category,
+            referenceNo: referenceNo.trim() || undefined,
+            amount: amt,
+            dueDate,
+            autopay,
+            notes: notes.trim() || undefined,
+          });
+      if (ok) {
+        setFormOpen(false);
+      }
+    } finally {
+      setSubmitting(false);
     }
-    setFormOpen(false);
   };
 
-  const handleConfirmVendorPayment = (e: React.FormEvent) => {
+  const handleConfirmVendorPayment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!payingBill) return;
-    payBusinessBill(payingBill.id, {
-      accountId: payAccountId || activeAccounts[0]?.id,
-      method: payMethod,
-      paymentDate: payDate || getTodayIso(),
-      referenceNo: payRefNo.trim() || undefined,
-    });
-    setPayingBill(null);
-    setPayRefNo('');
+    if (!payingBill || payingSubmitting) return;
+    setPayingSubmitting(true);
+    try {
+      const ok = await payBusinessBill(payingBill.id, {
+        accountId: payAccountId || activeAccounts[0]?.id,
+        method: payMethod,
+        paymentDate: payDate || getTodayIso(),
+        referenceNo: payRefNo.trim() || undefined,
+      });
+      if (ok) {
+        setPayingBill(null);
+        setPayRefNo('');
+      }
+    } finally {
+      setPayingSubmitting(false);
+    }
+  };
+
+  const handleToggleAutopay = async (billId: string) => {
+    if (togglingBillId) return;
+    setTogglingBillId(billId);
+    try {
+      await toggleBusinessBillAutopay(billId);
+    } finally {
+      setTogglingBillId(null);
+    }
   };
 
   const expenseCategories = useMemo(
@@ -337,7 +363,8 @@ export function BusinessBillsPage() {
                     <span>Autopay</span>
                     <Switch
                       checked={bill.autopay}
-                      onCheckedChange={() => toggleBusinessBillAutopay(bill.id)}
+                      disabled={togglingBillId === bill.id}
+                      onCheckedChange={() => void handleToggleAutopay(bill.id)}
                       aria-label={`Toggle autopay for ${bill.title}`}
                     />
                   </label>
@@ -548,10 +575,17 @@ export function BusinessBillsPage() {
             </div>
 
             <div className="flex justify-end gap-2 pt-2">
-              <Button type="button" variant="ghost" onClick={() => setFormOpen(false)}>
+              <Button
+                type="button"
+                variant="ghost"
+                disabled={submitting}
+                onClick={() => setFormOpen(false)}
+              >
                 Cancel
               </Button>
-              <Button type="submit">{editingBill ? 'Save Changes' : 'Save Entry'}</Button>
+              <Button type="submit" disabled={submitting}>
+                {submitting ? 'Saving...' : editingBill ? 'Save Changes' : 'Save Entry'}
+              </Button>
             </div>
           </form>
         </DialogContent>
@@ -632,10 +666,17 @@ export function BusinessBillsPage() {
             </div>
 
             <div className="flex justify-end gap-2 pt-2">
-              <Button type="button" variant="ghost" onClick={() => setPayingBill(null)}>
+              <Button
+                type="button"
+                variant="ghost"
+                disabled={payingSubmitting}
+                onClick={() => setPayingBill(null)}
+              >
                 Cancel
               </Button>
-              <Button type="submit">Confirm Vendor Payout</Button>
+              <Button type="submit" disabled={payingSubmitting}>
+                {payingSubmitting ? 'Recording...' : 'Confirm Vendor Payout'}
+              </Button>
             </div>
           </form>
         </DialogContent>
@@ -649,7 +690,8 @@ export function BusinessBillsPage() {
         confirmLabel="Delete"
         variant="danger"
         onConfirm={() => {
-          if (deleteTarget) deleteBusinessBill(deleteTarget.id);
+          if (!deleteTarget) return false;
+          return deleteBusinessBill(deleteTarget.id);
         }}
       />
     </div>

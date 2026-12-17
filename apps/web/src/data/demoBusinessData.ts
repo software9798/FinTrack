@@ -1036,3 +1036,36 @@ export function createStarterBusinessWorkspace(params: {
     ],
   };
 }
+
+export const EMPTY_BUSINESS_PLACEHOLDER: BusinessWorkspaceData = {
+  id: 'empty-business',
+  name: 'No Business Workspace',
+  legalName: 'No Business Workspace',
+  businessType: 'Private Limited',
+  tagline: 'Create a Business Workspace to begin',
+  industry: 'General',
+  gstin: '',
+  address: '',
+  city: '',
+  country: 'India',
+  contactEmail: '',
+  contactPhone: '',
+  currency: 'INR',
+  fiscalYearStartMonth: 4,
+  createdAt: '',
+  customIncomeCategories: [],
+  customExpenseCategories: [],
+  accounts: [],
+  transactions: [],
+  invoices: [],
+  payments: [],
+  bills: [],
+  goals: [],
+  products: [],
+  team: [],
+  invitations: [],
+  parties: [],
+  budgets: [],
+  aiMessages: [],
+};
+

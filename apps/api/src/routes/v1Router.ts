@@ -693,6 +693,7 @@ const reportsRouter = Router();
 // Verified ExcelJS / PDF / CSV binary renderer for validated FinTrack report payloads
 reportsRouter.post(
   '/render-export',
+  aiRateLimiter,
   validateBody(renderExportBodySchema),
   asyncHandler(businessCtrl.renderReportExport)
 );
@@ -769,16 +770,19 @@ aiRouter.post(
 );
 aiRouter.post(
   '/gateway/forecast',
+  aiRateLimiter,
   validateBody(aiGatewayAnalyticsSchema),
   asyncHandler(aiCtrl.gatewayForecast)
 );
 aiRouter.post(
   '/gateway/anomalies',
+  aiRateLimiter,
   validateBody(aiGatewayAnalyticsSchema),
   asyncHandler(aiCtrl.gatewayAnomalies)
 );
 aiRouter.post(
   '/gateway/insights',
+  aiRateLimiter,
   validateBody(aiGatewayAnalyticsSchema),
   asyncHandler(aiCtrl.gatewayInsights)
 );

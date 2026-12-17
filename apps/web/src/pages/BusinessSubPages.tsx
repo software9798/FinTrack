@@ -173,12 +173,58 @@ export function TeamMembersPage() {
 
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteRole, setInviteRole] = useState<'Admin' | 'Accountant' | 'Employee'>('Employee');
+  const [inviting, setInviting] = useState(false);
+  const [pendingInviteId, setPendingInviteId] = useState<string | null>(null);
+  const [pendingMemberId, setPendingMemberId] = useState<string | null>(null);
 
-  const handleInvite = (e: React.FormEvent) => {
+  const handleInvite = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!inviteEmail.trim()) return;
-    inviteBusinessMember(inviteEmail, inviteRole);
-    setInviteEmail('');
+    if (!inviteEmail.trim() || inviting) return;
+    setInviting(true);
+    try {
+      const ok = await inviteBusinessMember(inviteEmail, inviteRole);
+      if (ok) {
+        setInviteEmail('');
+      }
+    } finally {
+      setInviting(false);
+    }
+  };
+
+  const handleInvitationAction = async (
+    inviteId: string,
+    action: (id: string) => Promise<boolean> | boolean | void
+  ) => {
+    if (pendingInviteId) return;
+    setPendingInviteId(inviteId);
+    try {
+      await action(inviteId);
+    } finally {
+      setPendingInviteId(null);
+    }
+  };
+
+  const handleMemberRoleChange = async (
+    memberId: string,
+    nextRole: 'Admin' | 'Accountant' | 'Employee'
+  ) => {
+    if (pendingMemberId) return;
+    setPendingMemberId(memberId);
+    try {
+      await changeBusinessMemberRole(memberId, nextRole);
+    } finally {
+      setPendingMemberId(null);
+    }
+  };
+
+  const handleRemoveMember = async (memberId: string) => {
+    if (pendingMemberId) return;
+    setPendingMemberId(memberId);
+    try {
+      await removeBusinessMember(memberId);
+    } finally {
+      setPendingMemberId(null);
+    }
   };
 
   const pendingInvitations = activeBusiness.invitations.filter((i) => i.status === 'Pending');
@@ -231,9 +277,9 @@ export function TeamMembersPage() {
             <option value="Accountant">Accountant (Ledger, Invoices & Reports)</option>
             <option value="Admin">Admin (Full Ops & Team Invites)</option>
           </select>
-          <Button type="submit">
+          <Button type="submit" disabled={inviting}>
             <Plus className="h-4 w-4" />
-            Send Invitation
+            {inviting ? 'Sending...' : 'Send Invitation'}
           </Button>
         </form>
       </Card>
@@ -262,7 +308,8 @@ export function TeamMembersPage() {
                     type="button"
                     size="sm"
                     variant="secondary"
-                    onClick={() => acceptBusinessInvitation(inv.id)}
+                    disabled={pendingInviteId === inv.id}
+                    onClick={() => void handleInvitationAction(inv.id, acceptBusinessInvitation)}
                   >
                     Accept Invite
                   </Button>
@@ -270,7 +317,8 @@ export function TeamMembersPage() {
                     type="button"
                     size="sm"
                     variant="outline"
-                    onClick={() => revokeBusinessInvitation(inv.id)}
+                    disabled={pendingInviteId === inv.id}
+                    onClick={() => void handleInvitationAction(inv.id, revokeBusinessInvitation)}
                   >
                     Revoke
                   </Button>
@@ -309,13 +357,14 @@ export function TeamMembersPage() {
                     <select
                       aria-label={`Change role for ${member.name}`}
                       value={member.role}
+                      disabled={pendingMemberId === member.id}
                       onChange={(e) =>
-                        changeBusinessMemberRole(
+                        void handleMemberRoleChange(
                           member.id,
                           e.target.value as 'Admin' | 'Accountant' | 'Employee'
                         )
                       }
-                      className="h-8 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-800 dark:border-violet-400/25 dark:bg-[#0B0F26] dark:text-violet-200"
+                      className="h-8 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-800 dark:border-violet-400/25 dark:bg-[#0B0F26] dark:text-violet-200 disabled:opacity-60"
                     >
                       <option value="Admin">Admin</option>
                       <option value="Accountant">Accountant</option>
@@ -324,8 +373,9 @@ export function TeamMembersPage() {
                     <button
                       type="button"
                       aria-label={`Remove ${member.name}`}
-                      onClick={() => removeBusinessMember(member.id)}
-                      className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-500/10 hover:text-rose-500 cursor-pointer"
+                      disabled={pendingMemberId === member.id}
+                      onClick={() => void handleRemoveMember(member.id)}
+                      className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-500/10 hover:text-rose-500 disabled:opacity-40 cursor-pointer"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>

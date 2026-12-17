@@ -61,6 +61,7 @@ export function BusinessBudgetsPage() {
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<BusinessBudget | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<BusinessBudget | null>(null);
+  const [submitting, setSubmitting] = useState(false);
 
   const [name, setName] = useState('');
   const [scope, setScope] = useState<BusinessBudgetScope>('department');
@@ -129,8 +130,9 @@ export function BusinessBudgetsPage() {
     setFormOpen(true);
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     const limit = Number(monthlyLimit);
     if (name.trim().length < 2 || scopeLabel.trim().length < 2) {
       toast.error('Budget name and department/project/target label are required.');
@@ -141,24 +143,29 @@ export function BusinessBudgetsPage() {
       return;
     }
 
-    if (editing) {
-      updateBusinessBudget(editing.id, {
-        name: name.trim(),
-        scope,
-        scopeLabel: scopeLabel.trim(),
-        category,
-        monthlyLimit: limit,
-      });
-    } else {
-      addBusinessBudget({
-        name: name.trim(),
-        scope,
-        scopeLabel: scopeLabel.trim(),
-        category,
-        monthlyLimit: limit,
-      });
+    setSubmitting(true);
+    try {
+      const ok = editing
+        ? await updateBusinessBudget(editing.id, {
+            name: name.trim(),
+            scope,
+            scopeLabel: scopeLabel.trim(),
+            category,
+            monthlyLimit: limit,
+          })
+        : await addBusinessBudget({
+            name: name.trim(),
+            scope,
+            scopeLabel: scopeLabel.trim(),
+            category,
+            monthlyLimit: limit,
+          });
+      if (ok) {
+        setFormOpen(false);
+      }
+    } finally {
+      setSubmitting(false);
     }
-    setFormOpen(false);
   };
 
   return (
@@ -440,10 +447,17 @@ export function BusinessBudgetsPage() {
             </div>
 
             <div className="flex justify-end gap-2 pt-2">
-              <Button type="button" variant="ghost" onClick={() => setFormOpen(false)}>
+              <Button
+                type="button"
+                variant="ghost"
+                disabled={submitting}
+                onClick={() => setFormOpen(false)}
+              >
                 Cancel
               </Button>
-              <Button type="submit">{editing ? 'Save Budget' : 'Create Budget'}</Button>
+              <Button type="submit" disabled={submitting}>
+                {submitting ? 'Saving...' : editing ? 'Save Budget' : 'Create Budget'}
+              </Button>
             </div>
           </form>
         </DialogContent>
@@ -457,7 +471,8 @@ export function BusinessBudgetsPage() {
         confirmLabel="Delete Budget"
         variant="danger"
         onConfirm={() => {
-          if (deleteTarget) deleteBusinessBudget(deleteTarget.id);
+          if (!deleteTarget) return false;
+          return deleteBusinessBudget(deleteTarget.id);
         }}
       />
     </div>

@@ -28,6 +28,11 @@ import {
 import { Input } from '../../components/ui/input';
 import { useFinanceStore } from '../../hooks/useFinanceStore';
 import type { BusinessTransaction } from '../../types/business';
+import { resolveApiUrl } from '../../services/apiBaseUrl';
+import {
+  attachWorkspaceDocument,
+  uploadWorkspaceDocument,
+} from '../../services/documentApiClient';
 import {
   BusinessPageHeader,
   formatMoneyForCompany,
@@ -38,6 +43,8 @@ import {
 export function BusinessTransactionsPage() {
   const {
     activeBusiness,
+    personalDataSource,
+    retryBusinessSync,
     businessKpis,
     businessCashFlow,
     setAddBusinessTxOpen,
@@ -74,8 +81,10 @@ export function BusinessTransactionsPage() {
   const [receiptUrlInput, setReceiptUrlInput] = useState('');
   const [receiptNameInput, setReceiptNameInput] = useState('');
 
-  // Delete confirm
+  // Delete confirm & async locks
   const [deleteTarget, setDeleteTarget] = useState<BusinessTransaction | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [uploadingReceipt, setUploadingReceipt] = useState(false);
 
   const activeAccounts = useMemo(
     () => activeBusiness.accounts.filter((a) => !a.archived),
@@ -131,8 +140,9 @@ export function BusinessTransactionsPage() {
     typeFilter,
   ]);
 
-  const handleTransferSubmit = (e: React.FormEvent) => {
+  const handleTransferSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     const resolvedFrom = fromAccountId || activeAccounts[0]?.id || '';
     const resolvedTo = toAccountId || activeAccounts[1]?.id || '';
     const amt = Number(transferAmount);
@@ -148,31 +158,44 @@ export function BusinessTransactionsPage() {
       toast.error('Enter a valid positive transfer amount.');
       return;
     }
-    addBusinessTransfer({
-      fromAccountId: resolvedFrom,
-      toAccountId: resolvedTo,
-      amount: amt,
-      date: transferDate || getTodayIso(),
-      notes: transferNotes.trim() || undefined,
-    });
-    setTransferAmount('');
-    setTransferNotes('');
-    setTransferOpen(false);
+    setSubmitting(true);
+    try {
+      const ok = await addBusinessTransfer({
+        fromAccountId: resolvedFrom,
+        toAccountId: resolvedTo,
+        amount: amt,
+        date: transferDate || getTodayIso(),
+        notes: transferNotes.trim() || undefined,
+      });
+      if (!ok) return;
+      setTransferAmount('');
+      setTransferNotes('');
+      setTransferOpen(false);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
-  const handleCategorySubmit = (e: React.FormEvent) => {
+  const handleCategorySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     if (newCategoryName.trim().length < 2) {
       toast.error('Category name must be at least 2 characters.');
       return;
     }
-    addBusinessCategory(newCategoryName.trim(), newCategoryKind);
-    setNewCategoryName('');
-    setCategoryOpen(false);
+    setSubmitting(true);
+    try {
+      const ok = await addBusinessCategory(newCategoryName.trim(), newCategoryKind);
+      if (!ok) return;
+      setNewCategoryName('');
+      setCategoryOpen(false);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
-  const handleFileUpload = (file: File | undefined) => {
-    if (!file || !receiptTx) return;
+  const handleFileUpload = async (file: File | undefined) => {
+    if (!file || !receiptTx || uploadingReceipt) return;
     if (file.size > 2 * 1024 * 1024) {
       toast.error('Receipt file must be under 2 MB.');
       return;
@@ -181,35 +204,85 @@ export function BusinessTransactionsPage() {
       toast.error('Only PNG, JPEG, WebP, GIF, or PDF receipts are supported.');
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        addBusinessTransactionAttachment(receiptTx.id, {
-          fileName: file.name,
-          mimeType: file.type,
-          fileSizeBytes: file.size,
-          storageUrl: reader.result,
-        });
+
+    const isNumericDbWorkspace = /^[1-9]\d{0,19}$/.test(activeBusiness.id);
+    const isNumericDbTx = /^[1-9]\d{0,19}$/.test(receiptTx.id);
+    if (personalDataSource === 'mysql' && isNumericDbWorkspace && isNumericDbTx) {
+      if (file.type === 'image/gif') {
+        toast.error('Private document storage supports PNG, JPEG, WebP, or PDF receipts.');
+        return;
       }
+      setUploadingReceipt(true);
+      try {
+        const ws = {
+          scope: 'business' as const,
+          workspaceKey: `db:${activeBusiness.id}`,
+          workspaceName: activeBusiness.name,
+          currency: activeBusiness.currency ?? 'INR',
+          authWorkspaceId: activeBusiness.id,
+        };
+        const uploaded = await uploadWorkspaceDocument(ws, {
+          file,
+          autoExtract: false,
+          documentKind: file.type === 'application/pdf' ? 'BUSINESS_PURCHASE_INVOICE' : 'RECEIPT_IMAGE',
+        });
+        await attachWorkspaceDocument(ws, uploaded.document.id, {
+          transactionId: receiptTx.id,
+        });
+        await retryBusinessSync();
+        toast.success(`Attached "${file.name}" to transaction.`);
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : 'Unable to upload receipt file.');
+      } finally {
+        setUploadingReceipt(false);
+      }
+      return;
+    }
+
+    setUploadingReceipt(true);
+    const reader = new FileReader();
+    reader.onload = async () => {
+      try {
+        if (typeof reader.result === 'string') {
+          await addBusinessTransactionAttachment(receiptTx.id, {
+            fileName: file.name,
+            mimeType: file.type,
+            fileSizeBytes: file.size,
+            storageUrl: reader.result,
+          });
+        }
+      } finally {
+        setUploadingReceipt(false);
+      }
+    };
+    reader.onerror = () => {
+      setUploadingReceipt(false);
+      toast.error('Unable to read selected file.');
     };
     reader.readAsDataURL(file);
   };
 
-  const handleAttachUrl = (e: React.FormEvent) => {
+  const handleAttachUrl = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!receiptTx) return;
+    if (!receiptTx || submitting) return;
     if (!isSafeDisplayUrl(receiptUrlInput)) {
       toast.error('Enter a valid https:// or http:// receipt URL.');
       return;
     }
-    addBusinessTransactionAttachment(receiptTx.id, {
-      fileName: receiptNameInput.trim() || 'Receipt Document',
-      mimeType: receiptUrlInput.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'image/png',
-      fileSizeBytes: 0,
-      storageUrl: receiptUrlInput.trim(),
-    });
-    setReceiptUrlInput('');
-    setReceiptNameInput('');
+    setSubmitting(true);
+    try {
+      const ok = await addBusinessTransactionAttachment(receiptTx.id, {
+        fileName: receiptNameInput.trim() || 'Receipt Document',
+        mimeType: receiptUrlInput.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'image/png',
+        fileSizeBytes: 0,
+        storageUrl: receiptUrlInput.trim(),
+      });
+      if (!ok) return;
+      setReceiptUrlInput('');
+      setReceiptNameInput('');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const currentReceiptTx = useMemo(() => {
@@ -562,10 +635,12 @@ export function BusinessTransactionsPage() {
             </div>
 
             <div className="flex justify-end gap-2 pt-2">
-              <Button type="button" variant="ghost" onClick={() => setTransferOpen(false)}>
+              <Button type="button" variant="ghost" disabled={submitting} onClick={() => setTransferOpen(false)}>
                 Cancel
               </Button>
-              <Button type="submit">Record Transfer</Button>
+              <Button type="submit" disabled={submitting}>
+                {submitting ? 'Recording...' : 'Record Transfer'}
+              </Button>
             </div>
           </form>
         </DialogContent>
@@ -631,10 +706,12 @@ export function BusinessTransactionsPage() {
             </div>
 
             <div className="flex justify-end gap-2">
-              <Button type="button" variant="ghost" onClick={() => setCategoryOpen(false)}>
+              <Button type="button" variant="ghost" disabled={submitting} onClick={() => setCategoryOpen(false)}>
                 Close
               </Button>
-              <Button type="submit">Add Category</Button>
+              <Button type="submit" disabled={submitting}>
+                {submitting ? 'Adding...' : 'Add Category'}
+              </Button>
             </div>
           </form>
         </DialogContent>
@@ -661,9 +738,17 @@ export function BusinessTransactionsPage() {
               <Input
                 id="biz-receipt-file"
                 type="file"
+                disabled={uploadingReceipt}
                 accept="image/png,image/jpeg,image/webp,image/gif,application/pdf"
-                onChange={(e) => handleFileUpload(e.target.files?.[0])}
+                onChange={(e) => {
+                  const picked = e.target.files?.[0];
+                  e.target.value = '';
+                  void handleFileUpload(picked);
+                }}
               />
+              {uploadingReceipt && (
+                <p className="text-xs text-violet-600 dark:text-cyan-300">Uploading receipt...</p>
+              )}
             </div>
 
             <form onSubmit={handleAttachUrl} className="space-y-2 border-t border-slate-200/70 pt-3 dark:border-violet-400/15">
@@ -682,8 +767,8 @@ export function BusinessTransactionsPage() {
                   placeholder="https://..."
                 />
               </div>
-              <Button type="submit" size="sm" variant="outline">
-                Attach Link
+              <Button type="submit" size="sm" variant="outline" disabled={submitting}>
+                {submitting ? 'Attaching...' : 'Attach Link'}
               </Button>
             </form>
 
@@ -712,7 +797,7 @@ export function BusinessTransactionsPage() {
                       </div>
                       {isSafeDisplayUrl(att.storageUrl) && (
                         <a
-                          href={att.storageUrl}
+                          href={resolveApiUrl(att.storageUrl)}
                           download={att.fileName}
                           target="_blank"
                           rel="noopener noreferrer"
@@ -738,7 +823,7 @@ export function BusinessTransactionsPage() {
         confirmLabel="Delete Entry"
         variant="danger"
         onConfirm={() => {
-          if (deleteTarget) deleteBusinessTransaction(deleteTarget.id);
+          if (deleteTarget) return deleteBusinessTransaction(deleteTarget.id);
         }}
       />
     </div>

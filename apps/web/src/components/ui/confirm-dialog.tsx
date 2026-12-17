@@ -18,7 +18,7 @@ export interface ConfirmDialogProps {
   cancelLabel?: string;
   variant?: 'danger' | 'destructive' | 'primary';
   loading?: boolean;
-  onConfirm: () => void | Promise<void>;
+  onConfirm: () => void | boolean | Promise<void | boolean>;
 }
 
 export function ConfirmDialog({
@@ -32,9 +32,16 @@ export function ConfirmDialog({
   loading = false,
   onConfirm,
 }: ConfirmDialogProps) {
+  const [submitting, setSubmitting] = React.useState(false);
+  const busy = loading || submitting;
   const isDanger = variant === 'danger' || variant === 'destructive';
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!busy) onOpenChange(next);
+      }}
+    >
       <DialogContent className="max-w-md">
         <DialogHeader>
           <div className="mb-2 flex items-center gap-2.5">
@@ -56,17 +63,25 @@ export function ConfirmDialog({
           <Button
             type="button"
             variant="ghost"
-            disabled={loading}
+            disabled={busy}
             onClick={() => onOpenChange(false)}
           >
             {cancelLabel}
           </Button>
           <Button
             type="button"
-            disabled={loading}
+            disabled={busy}
             onClick={async () => {
-              await onConfirm();
-              onOpenChange(false);
+              if (busy) return;
+              setSubmitting(true);
+              try {
+                const result = await onConfirm();
+                if (result !== false) {
+                  onOpenChange(false);
+                }
+              } finally {
+                setSubmitting(false);
+              }
             }}
             className={
               isDanger
@@ -74,7 +89,7 @@ export function ConfirmDialog({
                 : undefined
             }
           >
-            {loading ? 'Processing...' : confirmLabel}
+            {busy ? 'Processing...' : confirmLabel}
           </Button>
         </div>
       </DialogContent>

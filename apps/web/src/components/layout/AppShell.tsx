@@ -126,6 +126,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     route,
     navigate,
     activeWorkspaceType,
+    hasBusinessWorkspaces,
     businesses,
     activeBusiness,
     switchToPersonal,
@@ -341,7 +342,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <button
               type="button"
               onClick={() => {
-                if (!isBusiness) {
+                if (!hasBusinessWorkspaces) {
+                  setAddBusinessOpen(true);
+                  setMobileMenuOpen(false);
+                } else if (!isBusiness) {
                   switchToBusiness(activeBusiness.id);
                   setMobileMenuOpen(false);
                 } else {
@@ -366,13 +370,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   <Building2 className="h-4 w-4" />
                 </span>
                 <span className="flex flex-col leading-tight min-w-0">
-                  <span className="truncate text-xs font-semibold">{activeBusiness.name}</span>
+                  <span className="truncate text-xs font-semibold">
+                    {hasBusinessWorkspaces ? activeBusiness.name : 'Create Business'}
+                  </span>
                   <span
                     className={`truncate text-[10px] ${
                       isBusiness ? 'text-violet-100/85' : 'text-slate-500 dark:text-slate-400'
                     }`}
                   >
-                    Business Workspace
+                    {hasBusinessWorkspaces ? 'Business Workspace' : 'No company yet'}
                   </span>
                 </span>
               </span>
@@ -866,8 +872,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                         setProfileOpen(false);
                         if (isBusiness) {
                           switchToPersonal();
-                        } else {
+                        } else if (hasBusinessWorkspaces) {
                           switchToBusiness(activeBusiness.id);
+                        } else {
+                          setAddBusinessOpen(true);
                         }
                       }}
                       className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-white/[0.06] cursor-pointer"
@@ -875,7 +883,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                       <Building2 className="h-3.5 w-3.5" />
                       {isBusiness
                         ? 'Switch to Personal Finance'
-                        : `Switch to ${activeBusiness.name}`}
+                        : hasBusinessWorkspaces
+                          ? `Switch to ${activeBusiness.name}`
+                          : 'Create Business Workspace'}
                     </button>
                     <button
                       type="button"
@@ -898,10 +908,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         {/* Mobile Workspace Strip */}
         <div className="flex items-center justify-between border-b border-slate-200/70 bg-slate-50/70 px-4 py-2 text-xs xl:hidden dark:border-violet-500/15 dark:bg-[#0B1028]/70">
           <span className="font-semibold text-slate-800 dark:text-white truncate">
-            {isBusiness ? `${activeBusiness.name} · Business` : 'Personal Finance'}
+            {isBusiness
+              ? `${hasBusinessWorkspaces ? activeBusiness.name : 'No Business Workspace'} · Business`
+              : 'Personal Finance'}
           </span>
           <span className="shrink-0 text-slate-500 dark:text-violet-200/75">
-            {isBusiness ? 'Business · INR (₹)' : 'Personal · INR (₹)'}
+            {isBusiness
+              ? `Business · ${activeBusiness.currency || 'INR'}`
+              : 'Personal · INR (₹)'}
           </span>
         </div>
 

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   contributeGoalSchema,
   createGoalSchema,
@@ -37,9 +37,11 @@ export function AddGoalDialog({
   const [deadline, setDeadline] = useState(defaultTargetDate);
   const [category, setCategory] = useState<SavingsGoal['category']>('travel');
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [submitting, setSubmitting] = useState(false);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     const parsed = createGoalSchema.safeParse({
       title,
       targetAmount: targetAmount === '' ? NaN : Number(targetAmount),
@@ -59,14 +61,20 @@ export function AddGoalDialog({
       return;
     }
 
-    addGoal(parsed.data);
-    setTitle('');
-    setTargetAmount('');
-    setCurrentAmount('0');
-    setMonthlyContribution('5000');
-    setDeadline(defaultTargetDate());
-    setErrors({});
-    onOpenChange(false);
+    setSubmitting(true);
+    try {
+      const ok = await addGoal(parsed.data);
+      if (!ok) return;
+      setTitle('');
+      setTargetAmount('');
+      setCurrentAmount('0');
+      setMonthlyContribution('5000');
+      setDeadline(defaultTargetDate());
+      setErrors({});
+      onOpenChange(false);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -198,10 +206,12 @@ export function AddGoalDialog({
           </div>
 
           <div className="flex items-center justify-end gap-2 pt-2">
-            <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>
+            <Button type="button" variant="ghost" disabled={submitting} onClick={() => onOpenChange(false)}>
               Cancel
             </Button>
-            <Button type="submit">Create Goal</Button>
+            <Button type="submit" disabled={submitting}>
+              {submitting ? 'Creating...' : 'Create Goal'}
+            </Button>
           </div>
         </form>
       </DialogContent>
@@ -222,9 +232,16 @@ export function EditGoalDialog({
   const [deadline, setDeadline] = useState('');
   const [monthlyContribution, setMonthlyContribution] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const lastGoalIdRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!goal) return;
+    if (!goal) {
+      lastGoalIdRef.current = null;
+      return;
+    }
+    if (lastGoalIdRef.current === goal.id) return;
+    lastGoalIdRef.current = goal.id;
     setTitle(goal.title);
     setTargetAmount(String(goal.targetAmount));
     setDeadline(goal.deadline);
@@ -234,8 +251,9 @@ export function EditGoalDialog({
 
   if (!goal) return null;
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     const numericTarget = Number(targetAmount);
     const numericMonthly = Number(monthlyContribution || 0);
     if (title.trim().length < 2) {
@@ -250,13 +268,18 @@ export function EditGoalDialog({
       setError('Please enter a valid target date.');
       return;
     }
-    editGoal(goal.id, {
-      title: title.trim(),
-      targetAmount: numericTarget,
-      deadline,
-      monthlyContribution: Number.isFinite(numericMonthly) ? Math.max(0, numericMonthly) : 0,
-    });
-    onClose();
+    setSubmitting(true);
+    try {
+      const ok = await editGoal(goal.id, {
+        title: title.trim(),
+        targetAmount: numericTarget,
+        deadline,
+        monthlyContribution: Number.isFinite(numericMonthly) ? Math.max(0, numericMonthly) : 0,
+      });
+      if (ok) onClose();
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -338,10 +361,12 @@ export function EditGoalDialog({
           {error && <p className="text-xs text-rose-500">{error}</p>}
 
           <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="ghost" onClick={onClose}>
+            <Button type="button" variant="ghost" disabled={submitting} onClick={onClose}>
               Cancel
             </Button>
-            <Button type="submit">Save Changes</Button>
+            <Button type="submit" disabled={submitting}>
+              {submitting ? 'Saving...' : 'Save Changes'}
+            </Button>
           </div>
         </form>
       </DialogContent>
@@ -360,6 +385,8 @@ export function ContributeGoalDialog({
   const [amount, setAmount] = useState('5000');
   const [fromAccountId, setFromAccountId] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const lastGoalIdRef = useRef<string | null>(null);
 
   const activePersonalAccounts = useMemo(
     () =>
@@ -370,18 +397,35 @@ export function ContributeGoalDialog({
   );
 
   useEffect(() => {
-    if (!goal) return;
+    if (!goal) {
+      lastGoalIdRef.current = null;
+      return;
+    }
+    if (lastGoalIdRef.current === goal.id) return;
+    lastGoalIdRef.current = goal.id;
     setAmount(String(Math.min(5000, Math.max(1000, goal.targetAmount - goal.currentAmount))));
     setFromAccountId(activePersonalAccounts[0]?.id ?? '');
     setError(null);
   }, [goal, activePersonalAccounts]);
 
+  useEffect(() => {
+    if (!goal) return;
+    if (
+      activePersonalAccounts.length > 0 &&
+      fromAccountId &&
+      !activePersonalAccounts.some((acc) => acc.id === fromAccountId)
+    ) {
+      setFromAccountId(activePersonalAccounts[0].id);
+    }
+  }, [goal, activePersonalAccounts, fromAccountId]);
+
   if (!goal) return null;
 
   const remaining = Math.max(0, goal.targetAmount - goal.currentAmount);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     const parsed = contributeGoalSchema.safeParse({
       goalId: goal.id,
       amount: amount === '' ? NaN : Number(amount),
@@ -391,9 +435,19 @@ export function ContributeGoalDialog({
       setError(parsed.error.issues[0]?.message ?? 'Enter a valid amount.');
       return;
     }
-    contributeToGoal(goal.id, parsed.data.amount, parsed.data.fromAccountId);
-    setError(null);
-    onClose();
+    setSubmitting(true);
+    try {
+      const ok = await contributeToGoal(
+        goal.id,
+        parsed.data.amount,
+        parsed.data.fromAccountId
+      );
+      if (!ok) return;
+      setError(null);
+      onClose();
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -462,10 +516,12 @@ export function ContributeGoalDialog({
           </div>
 
           <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="ghost" onClick={onClose}>
+            <Button type="button" variant="ghost" disabled={submitting} onClick={onClose}>
               Cancel
             </Button>
-            <Button type="submit">Record Contribution</Button>
+            <Button type="submit" disabled={submitting}>
+              {submitting ? 'Recording...' : 'Record Contribution'}
+            </Button>
           </div>
         </form>
       </DialogContent>

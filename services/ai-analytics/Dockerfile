@@ -23,5 +23,5 @@ USER appuser
 
 EXPOSE 8000
 
-# Supports Render's dynamically injected PORT (and defaults to 8000 for local/Docker/Railway)
+# Supports Render's dynamically injected PORT (and defaults to 8000 for local/Docker)
 CMD ["sh", "-c", "uvicorn main:app --host 0.0.0.0 --port ${PORT:-8000} --workers 1 --limit-concurrency 16 --timeout-keep-alive 15"]

@@ -15,7 +15,7 @@ For the complete step-by-step zero-cost cloud deployment walkthrough (including 
 | **AI Analytics Microservice** | Python 3.11, FastAPI, Pydantic, Pandas, NumPy, Scikit-learn | **Render Free Docker Web Service** (`render.yaml`) | `services/ai-analytics/` |
 | **Primary Database** | MySQL 8.0-compatible (`DECIMAL(19,4)` monetary precision), Prisma ORM (`provider = "mysql"`) | **TiDB Cloud Starter** (5 GiB storage, 50M RU/month, mandatory strict TLS on port `4000`) | `apps/api/prisma/schema.prisma` |
 | **Private Document Storage** | Supabase Storage (S3-compatible private bucket, `forcePathStyle: true`) + HMAC-SHA256 temporary signed links | **Supabase Storage Free Plan** (1 GB storage, 5 GB egress, no credit card required) | `apps/api/src/services/privateDocumentStorage.ts` |
-| **AI Intelligence & OCR** | Google Gemini API (`@google/genai`, `gemini-4-hydrogen`, server-side only) | **Google Gemini API Free Tier** | `apps/api/src/services/geminiClient.ts`, `receiptScannerService.ts` |
+| **AI Intelligence & OCR** | Google Gemini API (`@google/genai`, `gemini-3.5-flash` / `gemini-3.5-flash-lite`, server-side only) | **Google Gemini API Free Tier** | `apps/api/src/services/geminiClient.ts`, `receiptScannerService.ts` |
 | **CI/CD** | Automated lint, build, security audit, unit/integration tests, isolated MySQL 8.4 + TiDB migration checks, Python pytest, Docker build | **GitHub Actions** (`.github/workflows/ci.yml`) | `.github/workflows/ci.yml` |
 
 ---
@@ -51,7 +51,7 @@ Copy `.env.example` to `.env` for local development. **Never commit `.env` or re
 | `GEMINI_API_KEY` | **Render API** | Manual secret | Server-side Google Gemini API key (never exposed to Vercel/browser) |
 | `GEMINI_TIMEOUT_MS` | **Render API** | Fixed (`25000`) | Bounded Gemini chat/assistant request timeout in ms (3000–60000) |
 | `GEMINI_OCR_TIMEOUT_MS` | **Render API** | Fixed (`90000`) | Dedicated multimodal PDF/image receipt OCR timeout in ms (10000–120000; separate from FastAPI) |
-| `GEMINI_MODEL` / `GEMINI_OCR_MODEL` | **Render API** | Optional (`gemini-4-hydrogen`) | Optional server-side model overrides (deprecated 1.5/2.0 models rejected) |
+| `GEMINI_MODEL` / `GEMINI_OCR_MODEL` | **Render API** | Fixed (`gemini-3.5-flash` / `gemini-3.5-flash-lite`) | Server-side chat & multimodal OCR model configuration (deprecated 1.5/2.0 models rejected) |
 | `SESSION_SIGNING_SECRET` | **Render API** | Auto-generated | 64-char random hex secret (`render.yaml` `generateValue: true`) |
 | `DOCUMENT_SIGNING_SECRET` | **Render API** | Auto-generated | 64-char random hex secret for HMAC-SHA256 temporary document links |
 | `SESSION_TTL_HOURS` | **Render API** | Fixed (`168`) | Session cookie & database TTL in hours (7 days) |
@@ -138,4 +138,3 @@ See **[`docs/FINAL_DEPLOYMENT_GUIDE.md`](./docs/FINAL_DEPLOYMENT_GUIDE.md)** for
 
 - **Cloudflare R2 & Generic S3**: Backward compatible via `DOCUMENT_STORAGE_DRIVER=r2` (with `DOCUMENT_S3_REGION=auto`) or `DOCUMENT_STORAGE_DRIVER=s3` without changing application code.
 - **Standard MySQL 8.0 / 8.4 & Aiven MySQL**: Supported out-of-the-box by `apps/api/src/config/env.ts` and `apps/api/scripts/prismaDeploy.ts` via `DATABASE_URL` + optional `DATABASE_SSL_CA_CERT` / `DATABASE_SSL_CA_PATH`.
-- **Railway**: `/railway.json` and `/services/ai-analytics/railway.json` remain intact for future flexibility.

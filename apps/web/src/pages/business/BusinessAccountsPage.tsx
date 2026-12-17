@@ -55,6 +55,8 @@ export function BusinessAccountsPage() {
   const [accountType, setAccountType] = useState<BusinessAccount['accountType']>('current');
   const [maskedNumber, setMaskedNumber] = useState('');
   const [openingBalance, setOpeningBalance] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [restoringId, setRestoringId] = useState<string | null>(null);
 
   const activeAccounts = useMemo(
     () => activeBusiness.accounts.filter((a) => !a.archived),
@@ -111,34 +113,52 @@ export function BusinessAccountsPage() {
     setFormOpen(true);
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     if (name.trim().length < 2) {
       toast.error('Please enter a valid account name.');
       return;
     }
-    if (editingAccount) {
-      updateBusinessAccount(editingAccount.id, {
-        name: name.trim(),
-        bankName: bankName.trim() || (accountType === 'cash' ? 'Company Cash Vault' : 'Corporate Bank'),
-        accountType,
-        maskedNumber: maskedNumber.trim() || editingAccount.maskedNumber,
-      });
-    } else {
-      const bal = openingBalance.trim() === '' ? 0 : Number(openingBalance);
-      if (!Number.isFinite(bal) || bal < 0) {
-        toast.error('Opening balance must be zero or positive.');
-        return;
+    setSubmitting(true);
+    try {
+      let ok = false;
+      if (editingAccount) {
+        ok = await updateBusinessAccount(editingAccount.id, {
+          name: name.trim(),
+          bankName: bankName.trim() || (accountType === 'cash' ? 'Company Cash Vault' : 'Corporate Bank'),
+          accountType,
+          maskedNumber: maskedNumber.trim() || editingAccount.maskedNumber,
+        });
+      } else {
+        const bal = openingBalance.trim() === '' ? 0 : Number(openingBalance);
+        if (!Number.isFinite(bal) || bal < 0) {
+          toast.error('Opening balance must be zero or positive.');
+          return;
+        }
+        const created = await addBusinessAccount({
+          name: name.trim(),
+          bankName: bankName.trim() || (accountType === 'cash' ? 'Company Cash Vault' : 'Corporate Bank'),
+          accountType,
+          maskedNumber: maskedNumber.trim() || undefined,
+          openingBalance: bal,
+        });
+        ok = Boolean(created);
       }
-      addBusinessAccount({
-        name: name.trim(),
-        bankName: bankName.trim() || (accountType === 'cash' ? 'Company Cash Vault' : 'Corporate Bank'),
-        accountType,
-        maskedNumber: maskedNumber.trim() || undefined,
-        openingBalance: bal,
-      });
+      if (ok) setFormOpen(false);
+    } finally {
+      setSubmitting(false);
     }
-    setFormOpen(false);
+  };
+
+  const handleRestore = async (accountId: string) => {
+    if (restoringId) return;
+    setRestoringId(accountId);
+    try {
+      await restoreBusinessAccount(accountId);
+    } finally {
+      setRestoringId(null);
+    }
   };
 
   const displayList = showArchived ? archivedAccounts : activeAccounts;
@@ -302,10 +322,11 @@ export function BusinessAccountsPage() {
                         type="button"
                         size="sm"
                         variant="secondary"
-                        onClick={() => restoreBusinessAccount(acc.id)}
+                        disabled={restoringId === acc.id}
+                        onClick={() => void handleRestore(acc.id)}
                       >
                         <RotateCcw className="h-3.5 w-3.5" />
-                        Restore
+                        {restoringId === acc.id ? 'Restoring...' : 'Restore'}
                       </Button>
                     )}
                   </div>
@@ -411,11 +432,11 @@ export function BusinessAccountsPage() {
             </div>
 
             <div className="flex justify-end gap-2 pt-2">
-              <Button type="button" variant="ghost" onClick={() => setFormOpen(false)}>
+              <Button type="button" variant="ghost" disabled={submitting} onClick={() => setFormOpen(false)}>
                 Cancel
               </Button>
-              <Button type="submit">
-                {editingAccount ? 'Save Account' : 'Create Account'}
+              <Button type="submit" disabled={submitting}>
+                {submitting ? 'Saving...' : editingAccount ? 'Save Account' : 'Create Account'}
               </Button>
             </div>
           </form>
@@ -512,7 +533,7 @@ export function BusinessAccountsPage() {
         confirmLabel="Archive Account"
         variant="danger"
         onConfirm={() => {
-          if (archiveTarget) archiveBusinessAccount(archiveTarget.id);
+          if (archiveTarget) return archiveBusinessAccount(archiveTarget.id);
         }}
       />
     </div>

@@ -42,6 +42,7 @@ export function BusinessContactsPage() {
   const [formOpen, setFormOpen] = useState(false);
   const [editingParty, setEditingParty] = useState<BusinessParty | null>(null);
   const [detailParty, setDetailParty] = useState<BusinessParty | null>(null);
+  const [submitting, setSubmitting] = useState(false);
 
   const [role, setRole] = useState<'customer' | 'vendor'>('customer');
   const [organization, setOrganization] = useState('');
@@ -95,8 +96,9 @@ export function BusinessContactsPage() {
     setFormOpen(true);
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     if (organization.trim().length < 2 || name.trim().length < 2) {
       toast.error('Organization name and primary contact name are required.');
       return;
@@ -106,30 +108,35 @@ export function BusinessContactsPage() {
       return;
     }
     const terms = Math.max(0, Math.min(365, Number(paymentTermsDays) || 15));
-    if (editingParty) {
-      updateBusinessParty(editingParty.id, {
-        role,
-        organization: organization.trim(),
-        name: name.trim(),
-        email: email.trim(),
-        phone: phone.trim() || undefined,
-        address: address.trim() || undefined,
-        gstin: gstin.trim().toUpperCase(),
-        paymentTermsDays: terms,
-      });
-    } else {
-      addBusinessParty({
-        role,
-        organization: organization.trim(),
-        name: name.trim(),
-        email: email.trim(),
-        phone: phone.trim() || undefined,
-        address: address.trim() || undefined,
-        gstin: gstin.trim().toUpperCase(),
-        paymentTermsDays: terms,
-      });
+    setSubmitting(true);
+    try {
+      const ok = editingParty
+        ? await updateBusinessParty(editingParty.id, {
+            role,
+            organization: organization.trim(),
+            name: name.trim(),
+            email: email.trim(),
+            phone: phone.trim() || undefined,
+            address: address.trim() || undefined,
+            gstin: gstin.trim().toUpperCase(),
+            paymentTermsDays: terms,
+          })
+        : await addBusinessParty({
+            role,
+            organization: organization.trim(),
+            name: name.trim(),
+            email: email.trim(),
+            phone: phone.trim() || undefined,
+            address: address.trim() || undefined,
+            gstin: gstin.trim().toUpperCase(),
+            paymentTermsDays: terms,
+          });
+      if (ok) {
+        setFormOpen(false);
+      }
+    } finally {
+      setSubmitting(false);
     }
-    setFormOpen(false);
   };
 
   const detailMetrics = useMemo(() => {
@@ -471,10 +478,17 @@ export function BusinessContactsPage() {
             </div>
 
             <div className="flex justify-end gap-2 pt-2">
-              <Button type="button" variant="ghost" onClick={() => setFormOpen(false)}>
+              <Button
+                type="button"
+                variant="ghost"
+                disabled={submitting}
+                onClick={() => setFormOpen(false)}
+              >
                 Cancel
               </Button>
-              <Button type="submit">{editingParty ? 'Save Changes' : 'Save Contact'}</Button>
+              <Button type="submit" disabled={submitting}>
+                {submitting ? 'Saving...' : editingParty ? 'Save Changes' : 'Save Contact'}
+              </Button>
             </div>
           </form>
         </DialogContent>

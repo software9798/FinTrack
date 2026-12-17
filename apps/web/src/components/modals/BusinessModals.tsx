@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { CreditCard, Plus, Trash2 } from 'lucide-react';
 import {
   BUSINESS_EXPENSE_CATEGORY_LIST,
@@ -77,9 +77,11 @@ export function AddBusinessDialog({
   const [fiscalYearStartMonth, setFiscalYearStartMonth] = useState('4');
   const [openingBalance, setOpeningBalance] = useState('');
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [submitting, setSubmitting] = useState(false);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     const parsed = createBusinessWorkspaceSchema.safeParse({
       name,
       industry,
@@ -104,17 +106,23 @@ export function AddBusinessDialog({
       return;
     }
 
-    createBusinessWorkspace(parsed.data);
-    setName('');
-    setIndustry('');
-    setGstin('');
-    setAddress('');
-    setCity('');
-    setContactEmail('');
-    setContactPhone('');
-    setOpeningBalance('');
-    setErrors({});
-    onOpenChange(false);
+    setSubmitting(true);
+    try {
+      const created = await createBusinessWorkspace(parsed.data);
+      if (!created) return;
+      setName('');
+      setIndustry('');
+      setGstin('');
+      setAddress('');
+      setCity('');
+      setContactEmail('');
+      setContactPhone('');
+      setOpeningBalance('');
+      setErrors({});
+      onOpenChange(false);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -333,10 +341,12 @@ export function AddBusinessDialog({
           </div>
 
           <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>
+            <Button type="button" variant="ghost" disabled={submitting} onClick={() => onOpenChange(false)}>
               Cancel
             </Button>
-            <Button type="submit">Create Business</Button>
+            <Button type="submit" disabled={submitting}>
+              {submitting ? 'Creating...' : 'Create Business'}
+            </Button>
           </div>
         </form>
       </DialogContent>
@@ -363,6 +373,7 @@ export function AddBusinessTransactionDialog({
   const [receiptFileName, setReceiptFileName] = useState('');
   const [receiptDataUrl, setReceiptDataUrl] = useState('');
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [submitting, setSubmitting] = useState(false);
 
   const activeAccounts = useMemo(
     () => activeBusiness.accounts.filter((a) => !a.archived),
@@ -372,7 +383,11 @@ export function AddBusinessTransactionDialog({
   useEffect(() => {
     if (open) {
       setDate(todayIso());
-      setAccountName(activeAccounts[0]?.name ?? '');
+      setAccountName((prev) =>
+        prev && activeAccounts.some((a) => a.name === prev)
+          ? prev
+          : activeAccounts[0]?.name ?? ''
+      );
     }
   }, [activeAccounts, open]);
 
@@ -399,18 +414,23 @@ export function AddBusinessTransactionDialog({
       setErrors((prev) => ({ ...prev, receipt: 'Receipt file must be under 2 MB.' }));
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setReceiptFileName(file.name);
-        setReceiptDataUrl(reader.result);
-      }
-    };
-    reader.readAsDataURL(file);
+    if (!/^(image\/(png|jpeg|webp)|application\/pdf)$/i.test(file.type)) {
+      setErrors((prev) => ({ ...prev, receipt: 'Only PNG, JPEG, WebP, or PDF receipts are supported.' }));
+      return;
+    }
+    const safeSlug = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+    setErrors((prev) => {
+      const next = { ...prev };
+      delete next.receipt;
+      return next;
+    });
+    setReceiptFileName(file.name);
+    setReceiptDataUrl(`/uploads/receipts/${Date.now()}-${safeSlug}`);
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     const resolvedAccount = accountName || activeAccounts[0]?.name || 'Business Account';
     const parsed = createBusinessTransactionSchema.safeParse({
       date,
@@ -435,15 +455,21 @@ export function AddBusinessTransactionDialog({
       return;
     }
 
-    addBusinessTransaction(parsed.data);
-    setDescription('');
-    setCounterparty('');
-    setAmount('');
-    setNotes('');
-    setReceiptFileName('');
-    setReceiptDataUrl('');
-    setErrors({});
-    onOpenChange(false);
+    setSubmitting(true);
+    try {
+      const ok = await addBusinessTransaction(parsed.data);
+      if (!ok) return;
+      setDescription('');
+      setCounterparty('');
+      setAmount('');
+      setNotes('');
+      setReceiptFileName('');
+      setReceiptDataUrl('');
+      setErrors({});
+      onOpenChange(false);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -610,10 +636,12 @@ export function AddBusinessTransactionDialog({
           </div>
 
           <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>
+            <Button type="button" variant="ghost" disabled={submitting} onClick={() => onOpenChange(false)}>
               Cancel
             </Button>
-            <Button type="submit">Save Entry</Button>
+            <Button type="submit" disabled={submitting}>
+              {submitting ? 'Saving...' : 'Save Entry'}
+            </Button>
           </div>
         </form>
       </DialogContent>
@@ -648,6 +676,7 @@ export function AddInvoiceDialog({
     { description: '', quantity: 1, unitPrice: 0, taxRatePct: 18 },
   ]);
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [submitting, setSubmitting] = useState(false);
 
   const customers = useMemo(
     () => activeBusiness.parties.filter((p) => p.role === 'customer'),
@@ -672,8 +701,9 @@ export function AddInvoiceDialog({
     [discountTotal, lines]
   );
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     const cleanedLines = lines
       .filter((l) => l.description.trim().length > 0 && l.quantity > 0)
       .map((l) => ({
@@ -711,14 +741,20 @@ export function AddInvoiceDialog({
       return;
     }
 
-    addCompanyInvoice(parsed.data);
-    setCustomerId('');
-    setClientName('');
-    setDiscountTotal('0');
-    setNotes('');
-    setLines([{ description: '', quantity: 1, unitPrice: 0, taxRatePct: 18 }]);
-    setErrors({});
-    onOpenChange(false);
+    setSubmitting(true);
+    try {
+      const ok = await addCompanyInvoice(parsed.data);
+      if (!ok) return;
+      setCustomerId('');
+      setClientName('');
+      setDiscountTotal('0');
+      setNotes('');
+      setLines([{ description: '', quantity: 1, unitPrice: 0, taxRatePct: 18 }]);
+      setErrors({});
+      onOpenChange(false);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -1010,10 +1046,12 @@ export function AddInvoiceDialog({
           </div>
 
           <div className="flex justify-end gap-2 pt-2">
-            <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>
+            <Button type="button" variant="ghost" disabled={submitting} onClick={() => onOpenChange(false)}>
               Cancel
             </Button>
-            <Button type="submit">Issue Invoice</Button>
+            <Button type="submit" disabled={submitting}>
+              {submitting ? 'Issuing...' : 'Issue Invoice'}
+            </Button>
           </div>
         </form>
       </DialogContent>
@@ -1055,19 +1093,32 @@ export function RecordInvoicePaymentDialog() {
   const [referenceNo, setReferenceNo] = useState('');
   const [notes, setNotes] = useState('');
   const [error, setError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const lastInvoiceIdRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (invoice) {
-      setMode('full');
-      setAmount(String(invoice.balanceDue));
-      setDate(todayIso());
-      setMethod('Bank Transfer');
-      setAccountId(activeAccounts[0]?.id ?? '');
-      setReferenceNo('');
-      setNotes('');
-      setError('');
+    if (!invoice) {
+      lastInvoiceIdRef.current = null;
+      return;
     }
+    if (lastInvoiceIdRef.current === invoice.id) return;
+    lastInvoiceIdRef.current = invoice.id;
+    setMode('full');
+    setAmount(String(invoice.balanceDue));
+    setDate(todayIso());
+    setMethod('Bank Transfer');
+    setAccountId(activeAccounts[0]?.id ?? '');
+    setReferenceNo('');
+    setNotes('');
+    setError('');
   }, [activeAccounts, invoice]);
+
+  useEffect(() => {
+    if (!invoice || activeAccounts.length === 0) return;
+    if (!accountId || !activeAccounts.some((a) => a.id === accountId)) {
+      setAccountId(activeAccounts[0].id);
+    }
+  }, [activeAccounts, accountId, invoice]);
 
   if (!invoice) return null;
 
@@ -1081,8 +1132,9 @@ export function RecordInvoicePaymentDialog() {
     }
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     const num = Number(amount);
     if (!Number.isFinite(num) || num <= 0) {
       setError('Payment amount must be greater than zero.');
@@ -1097,17 +1149,22 @@ export function RecordInvoicePaymentDialog() {
       );
       return;
     }
-    const ok = recordInvoicePayment({
-      invoiceId: invoice.id,
-      amount: num,
-      date: date || todayIso(),
-      method,
-      accountId: accountId || activeAccounts[0]?.id || '',
-      referenceNo: referenceNo.trim() || undefined,
-      notes: notes.trim() || undefined,
-    });
-    if (ok) {
-      setRecordingPaymentInvoiceId(null);
+    setSubmitting(true);
+    try {
+      const ok = await recordInvoicePayment({
+        invoiceId: invoice.id,
+        amount: num,
+        date: date || todayIso(),
+        method,
+        accountId: accountId || activeAccounts[0]?.id || '',
+        referenceNo: referenceNo.trim() || undefined,
+        notes: notes.trim() || undefined,
+      });
+      if (ok) {
+        setRecordingPaymentInvoiceId(null);
+      }
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -1299,11 +1356,14 @@ export function RecordInvoicePaymentDialog() {
             <Button
               type="button"
               variant="ghost"
+              disabled={submitting}
               onClick={() => setRecordingPaymentInvoiceId(null)}
             >
               Cancel
             </Button>
-            <Button type="submit">Record Payment</Button>
+            <Button type="submit" disabled={submitting}>
+              {submitting ? 'Recording...' : 'Record Payment'}
+            </Button>
           </div>
         </form>
       </DialogContent>

@@ -134,8 +134,17 @@ export function ReceiptReviewModal({
     return Array.from(merged);
   }, [availableCategories, doc?.category, doc?.suggestedCategory]);
 
+  const lastDocIdentityRef = useRef<string | null>(null);
+
   useEffect(() => {
-    if (!doc) return;
+    if (!open || !doc) {
+      lastDocIdentityRef.current = null;
+      return;
+    }
+    const identity = `${doc.id}:${doc.updatedAt ?? ''}`;
+    if (lastDocIdentityRef.current === identity) return;
+    lastDocIdentityRef.current = identity;
+
     setMerchantName(doc.merchantName ?? '');
     setTransactionDate(doc.transactionDate ?? new Date().toISOString().slice(0, 10));
     setTotalAmount(doc.totalAmount !== null && doc.totalAmount !== undefined ? String(doc.totalAmount) : '');
@@ -148,12 +157,21 @@ export function ReceiptReviewModal({
         (workspaceHeaders.scope === 'business' ? 'Office Expenses' : 'Food')
     );
     setDocumentKind(doc.documentKind || 'RECEIPT_IMAGE');
-    setAccountId(accounts[0]?.id ?? 'default-wallet');
+    setAccountId((prev) =>
+      prev && accounts.some((a) => a.id === prev) ? prev : (accounts[0]?.id ?? 'default-wallet')
+    );
     setNotes(doc.notes ?? '');
     setLineItems(Array.isArray(doc.lineItems) ? doc.lineItems : []);
     setUserVerified(doc.status === 'CONFIRMED');
     setErrorMsg(null);
-  }, [doc, accounts, workspaceHeaders.currency, workspaceHeaders.scope]);
+  }, [open, doc, accounts, workspaceHeaders.currency, workspaceHeaders.scope]);
+
+  useEffect(() => {
+    if (!open || !doc) return;
+    if (!accountId || !accounts.some((a) => a.id === accountId)) {
+      setAccountId(accounts[0]?.id ?? 'default-wallet');
+    }
+  }, [open, doc?.id, accounts, accountId]);
 
   if (!open || !doc) return null;
 

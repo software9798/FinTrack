@@ -14,7 +14,7 @@ This guide walks step-by-step through deploying **FinTrack v2.4.0** end-to-end o
 | **AI Analytics Service** | Render | Free Docker Web Service (Python 3.11) | FastAPI + Pandas + NumPy + Scikit-learn (`/health`, shared `X-FinTrack-Service-Key`) |
 | **Primary Database** | TiDB Cloud | **TiDB Cloud Starter** (MySQL 8.0-compatible) | 5 GiB row storage + 5 GiB columnar storage + 50M Request Units/month free; direct public TLS endpoint on port `4000` (ISRG Root X1 CA, no NLB or bastion needed) |
 | **Private File Storage** | Supabase Storage | **Free Plan** (1 GB storage, 5 GB egress, no credit card) | Private bucket `fintrack-documents` via S3-compatible API (`forcePathStyle: true`); used exclusively for document/receipt storage |
-| **AI Assistant & OCR** | Google Gemini API | Free Tier (`gemini-4-hydrogen`) | Server-side only; core finance app keeps working if quota is reached |
+| **AI Assistant & OCR** | Google Gemini API | Free Tier (`gemini-3.5-flash` / `gemini-3.5-flash-lite`) | Server-side only; core finance app keeps working if quota is reached |
 
 > **Important Honesty & Policy Notices Before Starting:**
 > 1. **Vercel Hobby** is strictly for personal / non-commercial deployments. Commercial use requires Vercel Pro.
@@ -139,7 +139,7 @@ DATABASE_URL="mysql://<USER_PREFIX>.fintrack_app:<URL_ENCODED_PASSWORD>@gateway0
 
 1. Open [https://aistudio.google.com/apikey](https://aistudio.google.com/apikey) and click **Create API key**.
 2. Save the key for `GEMINI_API_KEY` on Render `fintrack-api` **only** (never add it to Vercel).
-3. FinTrack defaults to `gemini-4-hydrogen` server-side (optionally overridable via `GEMINI_MODEL` / `GEMINI_OCR_MODEL`) with separate timeouts for chat (`GEMINI_TIMEOUT_MS=25000`) and multimodal PDF/image OCR (`GEMINI_OCR_TIMEOUT_MS=90000`), bounded retries with exponential backoff, and structured Render log diagnostics (`[FinTrack:Gemini]`, `[FinTrack:OCR]`, `[FinTrack:Storage]`). If free-tier quota is exhausted, core accounting, reporting, manual receipt entry, and statistical analytics continue working uninterrupted.
+3. FinTrack recommends `GEMINI_MODEL=gemini-3.5-flash` and `GEMINI_OCR_MODEL=gemini-3.5-flash-lite` server-side with separate timeouts for chat (`GEMINI_TIMEOUT_MS=25000`) and multimodal PDF/image OCR (`GEMINI_OCR_TIMEOUT_MS=90000`), bounded retries with exponential backoff, and structured Render log diagnostics (`[FinTrack:Gemini]`, `[FinTrack:OCR]`, `[FinTrack:Storage]`). If free-tier quota is exhausted, core accounting, reporting, manual receipt entry, and statistical analytics continue working uninterrupted.
 
 ---
 
@@ -266,7 +266,7 @@ Test every module on your live Vercel URL:
 | `403 CSRF_VALIDATION_FAILED` or CORS error | `APP_URL` / `CORS_ALLOWED_ORIGINS` has trailing slash or wrong Vercel URL | Set exact `https://<app>.vercel.app` (no trailing slash) on Render `fintrack-api` |
 | First request takes 30–60s | Render Free 15-min inactivity spin-down (or TiDB Starter wake) | Expected on Free tier; set `RUN_MIGRATIONS_ON_START=false` after initial migration to speed up wakeups |
 | `429 GEMINI_QUOTA_EXCEEDED` | Gemini API free-tier RPM/RPD limit hit | Wait and retry; core FinTrack accounting, manual receipt entry, and reporting continue normally |
-| `504 GEMINI_TIMEOUT` / `502 GEMINI_MODEL_UNAVAILABLE` | Large/slow PDF OCR or unavailable model override | Inspect `[FinTrack:Gemini]` / `[FinTrack:OCR]` Render logs; verify `GEMINI_OCR_TIMEOUT_MS=90000`, `GEMINI_API_KEY`, and supported model (`gemini-4-hydrogen` default or override via `GEMINI_OCR_MODEL`) |
+| `504 GEMINI_TIMEOUT` / `502 GEMINI_MODEL_UNAVAILABLE` | Large/slow PDF OCR or unavailable model override | Inspect `[FinTrack:Gemini]` / `[FinTrack:OCR]` Render logs; verify `GEMINI_OCR_TIMEOUT_MS=90000`, `GEMINI_API_KEY`, and supported models (`GEMINI_MODEL=gemini-3.5-flash`, `GEMINI_OCR_MODEL=gemini-3.5-flash-lite`) |
 | Blank or blocked PDF preview | `APP_URL` / `CORS_ALLOWED_ORIGINS` mismatch or expired 300s signed link | Ensure `APP_URL` and `CORS_ALLOWED_ORIGINS` match the exact Vercel HTTPS origin (no trailing slash) so signed PDFs pass CORS and CSP `frame-ancestors`; click **Retry Preview** or **Download PDF** |
 | `503 STORAGE_NOT_CONFIGURED` / `503 STORAGE_AUTH_ERROR` | Missing or invalid Supabase S3 env vars | Verify `DOCUMENT_STORAGE_DRIVER=supabase`, `DOCUMENT_S3_BUCKET=fintrack-documents`, `DOCUMENT_S3_REGION=ap-southeast-1` (exact project region, not `auto`), `DOCUMENT_S3_ENDPOINT=https://<ref>.storage.supabase.co/storage/v1/s3`, `DOCUMENT_S3_FORCE_PATH_STYLE=true`, and valid S3 access keys |
 | `503 EPHEMERAL_STORAGE_FORBIDDEN` | `DOCUMENT_STORAGE_DRIVER=local` set in production | Switch to `DOCUMENT_STORAGE_DRIVER=supabase` (Render's local disk is ephemeral and loses files on redeploy/restart) |

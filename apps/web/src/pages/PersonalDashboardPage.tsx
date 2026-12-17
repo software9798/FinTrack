@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react';
-import { AlertTriangle, Landmark, Plus, Sparkles } from 'lucide-react';
+import { AlertTriangle, Landmark, Plus, RefreshCw, Sparkles } from 'lucide-react';
 import { AiAssistantCard } from '../components/dashboard/AiAssistantCard';
 import { FinancialHealthCard } from '../components/dashboard/FinancialHealthCard';
 import { IncomeExpenseChartCard } from '../components/dashboard/IncomeExpenseChartCard';
@@ -13,7 +13,14 @@ import { useFinanceStore } from '../hooks/useFinanceStore';
 import { formatINR } from '../utils/financeCalculations';
 
 export function PersonalDashboardPage() {
-  const { setAddTxOpen, navigate, budgets } = useFinanceStore();
+  const {
+    setAddTxOpen,
+    navigate,
+    budgets,
+    personalLoading,
+    personalSyncError,
+    retryPersonalSync,
+  } = useFinanceStore();
 
   const overspentBudgets = useMemo(
     () => budgets.filter((b) => b.spent > b.monthlyLimit),
@@ -34,6 +41,12 @@ export function PersonalDashboardPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {personalLoading && (
+            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400">
+              <RefreshCw className="h-3.5 w-3.5 animate-spin text-violet-500" />
+              Syncing...
+            </span>
+          )}
           <Button
             variant="outline"
             size="sm"
@@ -56,6 +69,30 @@ export function PersonalDashboardPage() {
           </Button>
         </div>
       </div>
+
+      {/* Live Sync Error Banner */}
+      {personalSyncError && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50/90 px-4 py-3 text-xs text-amber-950 dark:border-amber-500/40 dark:bg-amber-500/12 dark:text-amber-100"
+        >
+          <div className="flex items-center gap-2.5">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-amber-500" />
+            <span>
+              <strong>Personal Workspace Sync Issue:</strong> {personalSyncError}
+            </span>
+          </div>
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={personalLoading}
+            onClick={() => void retryPersonalSync()}
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${personalLoading ? 'animate-spin' : ''}`} />
+            Retry Sync
+          </Button>
+        </div>
+      )}
 
       {/* Live Overspending Alert Banner (only rendered when user actually exceeds a budget) */}
       {overspentBudgets.length > 0 && (

@@ -83,6 +83,8 @@ export function AccountsPage() {
     useState<FinancialAccount['accountType']>('checking');
   const [editMasked, setEditMasked] = useState('');
   const [editError, setEditError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [restoringId, setRestoringId] = useState<string | null>(null);
 
   const personalAccounts = useMemo(
     () => accounts.filter((a) => a.workspace === 'personal'),
@@ -125,6 +127,7 @@ export function AccountsPage() {
 
   const handleCreateAccount = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     const parsed = createPersonalAccountSchema.safeParse({
       name,
       institution,
@@ -143,9 +146,14 @@ export function AccountsPage() {
       return;
     }
 
-    const created = await addAccount(parsed.data);
-    if (created) {
-      setAddOpen(false);
+    setSubmitting(true);
+    try {
+      const created = await addAccount(parsed.data);
+      if (created) {
+        setAddOpen(false);
+      }
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -160,19 +168,34 @@ export function AccountsPage() {
 
   const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingAccount) return;
+    if (!editingAccount || submitting) return;
     if (editName.trim().length < 2 || editInstitution.trim().length < 2) {
       setEditError('Account name and institution must be at least 2 characters.');
       return;
     }
-    const saved = await editAccount(editingAccount.id, {
-      name: editName,
-      institution: editInstitution,
-      accountType: editType,
-      maskedNumber: editMasked,
-    });
-    if (saved) {
-      setEditingAccount(null);
+    setSubmitting(true);
+    try {
+      const saved = await editAccount(editingAccount.id, {
+        name: editName,
+        institution: editInstitution,
+        accountType: editType,
+        maskedNumber: editMasked,
+      });
+      if (saved) {
+        setEditingAccount(null);
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleRestoreAccount = async (accountId: string) => {
+    if (restoringId) return;
+    setRestoringId(accountId);
+    try {
+      await restoreAccount(accountId);
+    } finally {
+      setRestoringId(null);
     }
   };
 
@@ -358,10 +381,11 @@ export function AccountsPage() {
                       <Button
                         variant="secondary"
                         size="sm"
-                        onClick={() => restoreAccount(acc.id)}
+                        disabled={restoringId === acc.id}
+                        onClick={() => void handleRestoreAccount(acc.id)}
                       >
                         <RotateCcw className="h-3.5 w-3.5" />
-                        Restore
+                        {restoringId === acc.id ? 'Restoring...' : 'Restore'}
                       </Button>
                     )}
                   </div>
@@ -489,10 +513,12 @@ export function AccountsPage() {
             </div>
 
             <div className="flex justify-end gap-2 pt-2">
-              <Button type="button" variant="ghost" onClick={() => setAddOpen(false)}>
+              <Button type="button" variant="ghost" disabled={submitting} onClick={() => setAddOpen(false)}>
                 Cancel
               </Button>
-              <Button type="submit">Create Account</Button>
+              <Button type="submit" disabled={submitting}>
+                {submitting ? 'Creating...' : 'Create Account'}
+              </Button>
             </div>
           </form>
         </DialogContent>
@@ -585,11 +611,14 @@ export function AccountsPage() {
               <Button
                 type="button"
                 variant="ghost"
+                disabled={submitting}
                 onClick={() => setEditingAccount(null)}
               >
                 Cancel
               </Button>
-              <Button type="submit">Save Changes</Button>
+              <Button type="submit" disabled={submitting}>
+                {submitting ? 'Saving...' : 'Save Changes'}
+              </Button>
             </div>
           </form>
         </DialogContent>
@@ -698,7 +727,7 @@ export function AccountsPage() {
         confirmLabel="Archive Account"
         variant="destructive"
         onConfirm={() => {
-          if (archiveTarget) archiveAccount(archiveTarget.id);
+          if (archiveTarget) return archiveAccount(archiveTarget.id);
         }}
       />
     </div>

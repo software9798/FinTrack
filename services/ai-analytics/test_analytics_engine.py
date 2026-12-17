@@ -95,3 +95,43 @@ def test_forecast_anomalies_and_insights():
     assert i_res.status_code == 200
     kinds = {i["kind"] for i in i_res.json()["insights"]}
     assert "BUDGET_OVERRUN" in kinds
+
+
+def test_excludes_internal_transfers_and_rejects_invalid_amounts():
+    headers = {
+        "X-FinTrack-Service-Key": "test-internal-secret-key",
+        "X-Workspace-Id": "ws-biz-2",
+        "X-Workspace-Scope": "business",
+    }
+    payload = _sample_payload(scope="business", workspace_id="ws-biz-2")
+    payload["transactions"].append(
+        {
+            "id": "t-xfer",
+            "date": "2026-11-15",
+            "amount": 500000,
+            "type": "transfer",
+            "category": "Transfer",
+            "merchant": "Internal Reserve",
+            "is_internal_transfer": True,
+        }
+    )
+    payload["overdue_receivables"] = 45000
+
+    f_res = client.post("/api/v1/analytics/forecast", json=payload, headers=headers)
+    assert f_res.status_code == 200
+    f_body = f_res.json()
+    assert f_body["scope"] == "business"
+    assert any("overdue client receivables" in note for note in f_body["assumptions"])
+
+    bad_payload = _sample_payload(scope="business", workspace_id="ws-biz-2")
+    bad_payload["transactions"][0]["amount"] = -100
+    bad_res = client.post("/api/v1/analytics/forecast", json=bad_payload, headers=headers)
+    assert bad_res.status_code == 422
+
+    missing_key_res = client.post(
+        "/api/v1/analytics/forecast",
+        json=payload,
+        headers={"X-Workspace-Id": "ws-biz-2", "X-Workspace-Scope": "business"},
+    )
+    assert missing_key_res.status_code in (401, 422)
+

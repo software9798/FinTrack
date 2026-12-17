@@ -180,7 +180,7 @@ export function BusinessProfilePage() {
         financialYear: fyLabel,
       });
 
-      updateCompanyProfile({
+      await updateCompanyProfile({
         name: name.trim(),
         legalName: legalName.trim() || name.trim(),
         businessType,

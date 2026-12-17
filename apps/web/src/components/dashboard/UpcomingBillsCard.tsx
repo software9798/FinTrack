@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   ArrowRight,
   CalendarClock,
@@ -33,6 +33,17 @@ const BILL_ICONS: Record<
 
 export function UpcomingBillsCard() {
   const { bills, markBillPaid, navigate } = useFinanceStore();
+  const [payingBillId, setPayingBillId] = useState<string | null>(null);
+
+  const handleMarkPaid = async (billId: string) => {
+    if (payingBillId) return;
+    setPayingBillId(billId);
+    try {
+      await markBillPaid(billId);
+    } finally {
+      setPayingBillId(null);
+    }
+  };
 
   const totalPending = bills
     .filter((b) => b.status !== 'paid')
@@ -157,11 +168,12 @@ export function UpcomingBillsCard() {
                   ) : (
                     <button
                       type="button"
-                      onClick={() => markBillPaid(bill.id)}
+                      disabled={payingBillId === bill.id}
+                      onClick={() => void handleMarkPaid(bill.id)}
                       aria-label={`Mark ${bill.title} as paid`}
-                      className="rounded-lg border border-violet-300/70 bg-violet-50 px-2.5 py-1 text-[11px] font-semibold text-violet-700 transition-colors hover:bg-violet-600 hover:text-white dark:border-violet-400/30 dark:bg-violet-500/20 dark:text-violet-100 dark:hover:bg-violet-500 cursor-pointer"
+                      className="rounded-lg border border-violet-300/70 bg-violet-50 px-2.5 py-1 text-[11px] font-semibold text-violet-700 transition-colors hover:bg-violet-600 hover:text-white disabled:opacity-60 dark:border-violet-400/30 dark:bg-violet-500/20 dark:text-violet-100 dark:hover:bg-violet-500 cursor-pointer"
                     >
-                      Mark Paid
+                      {payingBillId === bill.id ? 'Paying...' : 'Mark Paid'}
                     </button>
                   )}
                 </div>

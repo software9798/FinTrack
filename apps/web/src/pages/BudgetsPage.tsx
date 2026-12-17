@@ -56,6 +56,8 @@ export function BudgetsPage() {
   const [editLimit, setEditLimit] = useState('');
   const [editThreshold, setEditThreshold] = useState('80');
   const [editError, setEditError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [updatingBudgetId, setUpdatingBudgetId] = useState<string | null>(null);
 
   const availableMonths = useMemo(() => {
     const set = new Set<string>([currentMonthKey()]);
@@ -100,8 +102,9 @@ export function BudgetsPage() {
     setAddOpen(true);
   };
 
-  const handleCreate = (e: React.FormEvent) => {
+  const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     const parsed = createPersonalBudgetSchema.safeParse({
       category,
       month,
@@ -119,9 +122,15 @@ export function BudgetsPage() {
       return;
     }
 
-    addBudget(parsed.data);
-    setSelectedMonth(parsed.data.month);
-    setAddOpen(false);
+    setSubmitting(true);
+    try {
+      const ok = await addBudget(parsed.data);
+      if (!ok) return;
+      setSelectedMonth(parsed.data.month);
+      setAddOpen(false);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const openEditModal = (b: BudgetItem) => {
@@ -131,9 +140,9 @@ export function BudgetsPage() {
     setEditError(null);
   };
 
-  const handleSaveEdit = (e: React.FormEvent) => {
+  const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingBudget) return;
+    if (!editingBudget || submitting) return;
     const numericLimit = Number(editLimit);
     const numericThreshold = Number(editThreshold);
     if (!Number.isFinite(numericLimit) || numericLimit <= 0) {
@@ -144,11 +153,28 @@ export function BudgetsPage() {
       setEditError('Alert threshold must be between 10% and 100%.');
       return;
     }
-    editBudget(editingBudget.id, {
-      monthlyLimit: numericLimit,
-      alertThresholdPct: Math.round(numericThreshold),
-    });
-    setEditingBudget(null);
+    setSubmitting(true);
+    try {
+      const ok = await editBudget(editingBudget.id, {
+        monthlyLimit: numericLimit,
+        alertThresholdPct: Math.round(numericThreshold),
+      });
+      if (ok) {
+        setEditingBudget(null);
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleQuickAdjust = async (budgetId: string, nextLimit: number) => {
+    if (updatingBudgetId) return;
+    setUpdatingBudgetId(budgetId);
+    try {
+      await editBudget(budgetId, { monthlyLimit: nextLimit });
+    } finally {
+      setUpdatingBudgetId(null);
+    }
   };
 
   const sortedHistory = useMemo(
@@ -379,10 +405,12 @@ export function BudgetsPage() {
                   <Button
                     variant="secondary"
                     size="sm"
+                    disabled={updatingBudgetId === b.id}
                     onClick={() =>
-                      editBudget(b.id, {
-                        monthlyLimit: Math.max(500, b.monthlyLimit - 1000),
-                      })
+                      void handleQuickAdjust(
+                        b.id,
+                        Math.max(500, b.monthlyLimit - 1000)
+                      )
                     }
                   >
                     −₹1,000
@@ -390,10 +418,9 @@ export function BudgetsPage() {
                   <Button
                     variant="secondary"
                     size="sm"
+                    disabled={updatingBudgetId === b.id}
                     onClick={() =>
-                      editBudget(b.id, {
-                        monthlyLimit: b.monthlyLimit + 1000,
-                      })
+                      void handleQuickAdjust(b.id, b.monthlyLimit + 1000)
                     }
                   >
                     +₹1,000
@@ -572,10 +599,12 @@ export function BudgetsPage() {
             </div>
 
             <div className="flex justify-end gap-2 pt-2">
-              <Button type="button" variant="ghost" onClick={() => setAddOpen(false)}>
+              <Button type="button" variant="ghost" disabled={submitting} onClick={() => setAddOpen(false)}>
                 Cancel
               </Button>
-              <Button type="submit">Save Budget</Button>
+              <Button type="submit" disabled={submitting}>
+                {submitting ? 'Saving...' : 'Save Budget'}
+              </Button>
             </div>
           </form>
         </DialogContent>
@@ -638,11 +667,14 @@ export function BudgetsPage() {
               <Button
                 type="button"
                 variant="ghost"
+                disabled={submitting}
                 onClick={() => setEditingBudget(null)}
               >
                 Cancel
               </Button>
-              <Button type="submit">Update Budget</Button>
+              <Button type="submit" disabled={submitting}>
+                {submitting ? 'Updating...' : 'Update Budget'}
+              </Button>
             </div>
           </form>
         </DialogContent>
@@ -657,7 +689,7 @@ export function BudgetsPage() {
         confirmLabel="Delete Budget"
         variant="destructive"
         onConfirm={() => {
-          if (deleteTarget) deleteBudget(deleteTarget.id);
+          if (deleteTarget) return deleteBudget(deleteTarget.id);
         }}
       />
     </div>

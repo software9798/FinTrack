@@ -274,7 +274,7 @@ export function GoalsPage() {
         description="This marks the savings goal as completed so you can celebrate your milestone and move it to the Completed tab."
         confirmLabel="Mark Complete"
         onConfirm={() => {
-          if (completeTarget) completeGoal(completeTarget.id);
+          if (completeTarget) return completeGoal(completeTarget.id);
         }}
       />
 
@@ -286,7 +286,7 @@ export function GoalsPage() {
         confirmLabel="Archive Goal"
         variant="destructive"
         onConfirm={() => {
-          if (archiveTarget) archiveGoal(archiveTarget.id);
+          if (archiveTarget) return archiveGoal(archiveTarget.id);
         }}
       />
     </div>

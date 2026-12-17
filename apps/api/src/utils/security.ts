@@ -93,12 +93,30 @@ export function parseCookies(cookieHeader?: string): Record<string, string> {
   return result;
 }
 
+export interface SessionCookieOptions {
+  insecureLocalhost?: boolean;
+}
+
 /**
  * Builds a hardened HTTP-only session cookie header compatible with HTTPS iframe previews
  * (`HttpOnly; Secure; SameSite=None; Partitioned; Path=/`).
+ * Only omits `Secure`/`SameSite=None`/`Partitioned` when `insecureLocalhost: true` is explicitly passed.
  */
-export function buildSessionCookie(rawToken: string, maxAgeSeconds: number): string {
+export function buildSessionCookie(
+  rawToken: string,
+  maxAgeSeconds: number,
+  options: SessionCookieOptions = {}
+): string {
   const safeMaxAge = Math.max(60, Math.floor(maxAgeSeconds));
+  if (options.insecureLocalhost === true) {
+    return [
+      `${SESSION_COOKIE_NAME}=${encodeURIComponent(rawToken)}`,
+      'Path=/',
+      `Max-Age=${safeMaxAge}`,
+      'HttpOnly',
+      'SameSite=Lax',
+    ].join('; ');
+  }
   return [
     `${SESSION_COOKIE_NAME}=${encodeURIComponent(rawToken)}`,
     'Path=/',
@@ -113,7 +131,17 @@ export function buildSessionCookie(rawToken: string, maxAgeSeconds: number): str
 /**
  * Builds an expired Set-Cookie header that clears the FinTrack session cookie immediately.
  */
-export function buildClearSessionCookie(): string {
+export function buildClearSessionCookie(options: SessionCookieOptions = {}): string {
+  if (options.insecureLocalhost === true) {
+    return [
+      `${SESSION_COOKIE_NAME}=`,
+      'Path=/',
+      'Max-Age=0',
+      'Expires=Thu, 01 Jan 1970 00:00:00 GMT',
+      'HttpOnly',
+      'SameSite=Lax',
+    ].join('; ');
+  }
   return [
     `${SESSION_COOKIE_NAME}=`,
     'Path=/',

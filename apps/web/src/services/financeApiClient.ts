@@ -267,6 +267,33 @@ export const financeApiClient = {
     });
   },
 
+  listWorkspaceMembers(workspaceId: string) {
+    return this.request<
+      Array<{
+        id: string;
+        userId: string;
+        role: 'OWNER' | 'ADMIN' | 'ACCOUNTANT' | 'EMPLOYEE';
+        status: string;
+        joinedAt?: string;
+        user?: { id: string; email: string; profile?: { fullName?: string } | null };
+      }>
+    >(`/workspaces/${encodeURIComponent(workspaceId)}/members`, { workspaceId });
+  },
+
+  listWorkspaceInvitations(workspaceId: string) {
+    return this.request<
+      Array<{
+        id: string;
+        email: string;
+        role: 'OWNER' | 'ADMIN' | 'ACCOUNTANT' | 'EMPLOYEE';
+        status: 'PENDING' | 'ACCEPTED' | 'REVOKED' | 'EXPIRED';
+        token?: string;
+        createdAt: string;
+        expiresAt: string;
+      }>
+    >(`/workspaces/${encodeURIComponent(workspaceId)}/invitations`, { workspaceId });
+  },
+
   inviteBusinessMember(workspaceId: string, body: { email: string; role: 'ADMIN' | 'ACCOUNTANT' | 'EMPLOYEE' }) {
     return this.request<{ id: string; email: string; role: string; status: string; inviteToken?: string }>(
       `/workspaces/${encodeURIComponent(workspaceId)}/invitations`,
@@ -351,7 +378,13 @@ export const financeApiClient = {
 
   updateAccount(
     accountId: string,
-    body: { name?: string; institution?: string; accountType?: string; maskedNumber?: string },
+    body: {
+      name?: string;
+      institution?: string;
+      accountType?: string;
+      maskedNumber?: string;
+      isActive?: boolean;
+    },
     workspaceId?: string
   ) {
     return this.request<unknown>(`/accounts/${encodeURIComponent(accountId)}`, {

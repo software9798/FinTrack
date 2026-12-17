@@ -7,26 +7,30 @@ import type { AiProposedAction } from '../services/aiApiClient';
 export function AiAssistantPage() {
   const { updateBudgetLimit, addBudget, budgets } = useFinanceStore();
 
-  const handleApplyConfirmedAction = (action: AiProposedAction) => {
-    if (action.scope !== 'personal') return;
+  const handleApplyConfirmedAction = async (
+    action: AiProposedAction
+  ): Promise<boolean> => {
+    if (action.scope !== 'personal') return false;
     if (action.actionType === 'UPDATE_BUDGET_LIMIT') {
       const exists = budgets.some(
         (b) => b.category.toLowerCase() === action.category.toLowerCase()
       );
-      if (exists) {
-        updateBudgetLimit(action.category, action.proposedLimit);
-      } else {
-        addBudget({
-          category: action.category,
-          month: new Date().toISOString().slice(0, 7),
-          monthlyLimit: action.proposedLimit,
-          alertThresholdPct: 80,
-        });
+      const ok = exists
+        ? await updateBudgetLimit(action.category, action.proposedLimit)
+        : await addBudget({
+            category: action.category,
+            month: new Date().toISOString().slice(0, 7),
+            monthlyLimit: action.proposedLimit,
+            alertThresholdPct: 80,
+          });
+      if (ok) {
+        toast.success(
+          `Applied confirmed budget update: ${action.category} set to ${action.currency} ${action.proposedLimit.toLocaleString('en-IN')}.`
+        );
       }
-      toast.success(
-        `Applied confirmed budget update: ${action.category} set to ${action.currency} ${action.proposedLimit.toLocaleString('en-IN')}.`
-      );
+      return ok;
     }
+    return false;
   };
 
   return (

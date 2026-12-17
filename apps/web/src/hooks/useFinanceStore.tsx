@@ -4,6 +4,7 @@ import React, {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
 import { toast } from 'sonner';
@@ -15,8 +16,14 @@ import {
 import {
   createStarterBusinessWorkspace,
   DEMO_BUSINESS_WORKSPACES,
+  EMPTY_BUSINESS_PLACEHOLDER,
 } from '../data/demoBusinessData';
 import { systemApiClient } from '../services/systemApiClient';
+import {
+  aiApiClient,
+  type BusinessAiContextPayload,
+  type PersonalAiContextPayload,
+} from '../services/aiApiClient';
 import type {
   AiChatMessage,
   AppNotification,
@@ -339,13 +346,26 @@ function mapApiTransaction(t: Record<string, unknown>): Transaction {
       }))
     : [];
 
+  const resolveDocUrl = (doc: Record<string, unknown>): string => {
+    const raw = typeof doc.storageUrl === 'string' ? doc.storageUrl.trim() : '';
+    if (
+      /^https?:\/\//i.test(raw) ||
+      (/^\/uploads\/[a-zA-Z0-9/_\-.]+$/.test(raw) && !raw.includes('..')) ||
+      (/^\/api\/v1\/documents\/(signed\/[\w-]+|\d+\/(download|preview))$/.test(raw) &&
+        !raw.includes('..'))
+    ) {
+      return raw;
+    }
+    return `/api/v1/documents/${String(doc.id)}/download`;
+  };
+
   const linkedDocs: TransactionReceipt[] = Array.isArray(t.receiptDocuments)
     ? (t.receiptDocuments as Record<string, unknown>[]).map((doc) => ({
         id: `doc-${String(doc.id)}`,
         fileName: String(doc.fileName),
         mimeType: String(doc.mimeType),
         fileSizeBytes: Number(doc.fileSizeBytes || 0),
-        storageUrl: String(doc.storageUrl || `/api/v1/documents/${String(doc.id)}/download`),
+        storageUrl: resolveDocUrl(doc),
         createdAt: String(doc.createdAt || new Date().toISOString()),
       }))
     : [];
@@ -378,6 +398,346 @@ function mapApiTransaction(t: Record<string, unknown>): Transaction {
   };
 }
 
+const DEFAULT_USER_PROFILE: typeof DEMO_DATA_METADATA.user = {
+  name: 'FinTrack Account',
+  email: '',
+  plan: 'FinTrack Workspace',
+  initials: 'FT',
+};
+
+const VALID_BUSINESS_CURRENCIES: BusinessCurrency[] = ['INR', 'USD', 'EUR', 'GBP'];
+
+function normalizeBusinessCurrency(raw: unknown): BusinessCurrency {
+  const upper = String(raw || 'INR').trim().toUpperCase() as BusinessCurrency;
+  return VALID_BUSINESS_CURRENCIES.includes(upper) ? upper : 'INR';
+}
+
+function mapApiBusinessAccountType(raw: unknown): BusinessAccount['accountType'] {
+  switch (String(raw || 'BUSINESS_CURRENT').toUpperCase()) {
+    case 'BUSINESS_RESERVE':
+      return 'reserve';
+    case 'MERCHANT':
+      return 'merchant';
+    case 'CASH':
+      return 'cash';
+    case 'CREDIT_CARD':
+      return 'corporate_card';
+    default:
+      return 'current';
+  }
+}
+
+function toApiBusinessAccountType(t: BusinessAccount['accountType']): string {
+  switch (t) {
+    case 'reserve':
+      return 'BUSINESS_RESERVE';
+    case 'merchant':
+      return 'MERCHANT';
+    case 'cash':
+      return 'CASH';
+    case 'corporate_card':
+      return 'CREDIT_CARD';
+    default:
+      return 'BUSINESS_CURRENT';
+  }
+}
+
+function mapApiBusinessAccount(a: Record<string, unknown>, companyId: string): BusinessAccount {
+  return {
+    id: String(a.id),
+    companyId,
+    name: String(a.name || 'Operating Account'),
+    bankName: String(a.institution || 'Corporate Bank'),
+    accountType: mapApiBusinessAccountType(a.accountType),
+    maskedNumber: String(a.maskedNumber || '••••'),
+    openingBalance: Number(a.openingBalance || 0),
+    balance: Number(a.currentBalance ?? a.openingBalance ?? 0),
+    changePercent: 0,
+    archived: a.isActive === false,
+  };
+}
+
+function mapApiBusinessTransaction(
+  t: Record<string, unknown>,
+  companyId: string
+): BusinessTransaction {
+  const rawType = String(t.type || 'EXPENSE').toUpperCase();
+  const isTransfer = Boolean(t.isInternalTransfer) || rawType === 'TRANSFER';
+  const attachments: BusinessAttachment[] = Array.isArray(t.attachments)
+    ? (t.attachments as Record<string, unknown>[]).map((att) => ({
+        id: String(att.id),
+        fileName: String(att.fileName),
+        mimeType: String(att.mimeType),
+        fileSizeBytes: Number(att.fileSizeBytes || 0),
+        storageUrl: String(att.storageUrl),
+        uploadedAt: String(att.createdAt || new Date().toISOString()).slice(0, 10),
+      }))
+    : [];
+  const linkedDocs: BusinessAttachment[] = Array.isArray(t.receiptDocuments)
+    ? (t.receiptDocuments as Record<string, unknown>[]).map((doc) => {
+        const raw = typeof doc.storageUrl === 'string' ? doc.storageUrl.trim() : '';
+        const safeUrl =
+          /^https?:\/\//i.test(raw) ||
+          (/^\/uploads\/[a-zA-Z0-9/_\-.]+$/.test(raw) && !raw.includes('..')) ||
+          (/^\/api\/v1\/documents\/(signed\/[\w-]+|\d+\/(download|preview))$/.test(raw) &&
+            !raw.includes('..'))
+            ? raw
+            : `/api/v1/documents/${String(doc.id)}/download`;
+        return {
+          id: `doc-${String(doc.id)}`,
+          fileName: String(doc.fileName),
+          mimeType: String(doc.mimeType),
+          fileSizeBytes: Number(doc.fileSizeBytes || 0),
+          storageUrl: safeUrl,
+          uploadedAt: String(doc.createdAt || new Date().toISOString()).slice(0, 10),
+        };
+      })
+    : [];
+
+  const date = String(t.transactionDate || new Date().toISOString()).slice(0, 10);
+  return {
+    id: String(t.id),
+    companyId,
+    date,
+    dateLabel: date,
+    description: String(t.description || ''),
+    counterparty: String(t.counterparty || t.description || ''),
+    category: isTransfer
+      ? 'Internal Transfer'
+      : String((t.category as { name?: string } | null)?.name || 'Others'),
+    amount: Number(t.amount || 0),
+    type: isTransfer ? 'transfer' : rawType === 'INCOME' ? 'income' : 'expense',
+    accountId: t.accountId ? String(t.accountId) : undefined,
+    accountName: String((t.account as { name?: string } | null)?.name || 'Business Account'),
+    isInternalTransfer: isTransfer,
+    status: String(t.status || 'CLEARED').toUpperCase() === 'PENDING' ? 'pending' : 'cleared',
+    notes: t.notes ? String(t.notes) : undefined,
+    attachments: [...attachments, ...linkedDocs],
+  };
+}
+
+function mapApiPaymentMethod(raw: unknown): BusinessPaymentMethod {
+  switch (String(raw || 'BANK_TRANSFER').toUpperCase()) {
+    case 'UPI':
+      return 'UPI';
+    case 'CARD':
+      return 'Card';
+    case 'CASH':
+      return 'Cash';
+    case 'CHEQUE':
+      return 'Cheque';
+    case 'GATEWAY':
+      return 'Gateway';
+    default:
+      return 'Bank Transfer';
+  }
+}
+
+function toApiPaymentMethod(
+  method?: BusinessPaymentMethod
+): 'BANK_TRANSFER' | 'UPI' | 'CARD' | 'CASH' | 'CHEQUE' | 'GATEWAY' {
+  switch (method) {
+    case 'UPI':
+      return 'UPI';
+    case 'Card':
+      return 'CARD';
+    case 'Cash':
+      return 'CASH';
+    case 'Cheque':
+      return 'CHEQUE';
+    case 'Gateway':
+      return 'GATEWAY';
+    default:
+      return 'BANK_TRANSFER';
+  }
+}
+
+function mapApiBusinessParty(
+  p: Record<string, unknown>,
+  role: 'customer' | 'vendor',
+  companyId: string
+): BusinessParty {
+  return {
+    id: String(p.id),
+    companyId,
+    name: String(p.name || ''),
+    organization: String(p.companyName || p.name || ''),
+    email: String(p.email || ''),
+    phone: p.phone ? String(p.phone) : undefined,
+    address: p.billingAddress ? String(p.billingAddress) : undefined,
+    paymentTermsDays: p.paymentTermsDays !== undefined ? Number(p.paymentTermsDays) : undefined,
+    role,
+    gstin: String(p.taxId || 'Unregistered'),
+    volume: Number(role === 'customer' ? p.totalBilled ?? 0 : p.totalPurchased ?? 0),
+    status: p.isActive === false ? 'pending' : 'active',
+  };
+}
+
+function mapApiBusinessProduct(p: Record<string, unknown>, companyId: string): BusinessProduct {
+  const rawType = String(p.itemType || 'SERVICE').toUpperCase();
+  return {
+    id: String(p.id),
+    companyId,
+    sku: String(p.sku || ''),
+    name: String(p.name || ''),
+    description: p.description ? String(p.description) : undefined,
+    type: rawType === 'PRODUCT' ? 'Product' : rawType === 'SUBSCRIPTION' ? 'SaaS' : 'Service',
+    unitPrice: Number(p.unitPrice || 0),
+    monthlyUnits: 0,
+    gstRate: Number(p.taxRatePct || 0),
+    active: p.isActive !== false,
+  };
+}
+
+function mapApiCompanyInvoice(inv: Record<string, unknown>, companyId: string): CompanyInvoice {
+  const customer = inv.customer as Record<string, unknown> | undefined;
+  const rawStatus = String(inv.computedStatus || inv.status || 'SENT').toUpperCase();
+  const status: CompanyInvoice['status'] =
+    rawStatus === 'PAID'
+      ? 'paid'
+      : rawStatus === 'PARTIALLY_PAID'
+        ? 'partially_paid'
+        : rawStatus === 'OVERDUE'
+          ? 'overdue'
+          : 'unpaid';
+  const dueDate = String(inv.dueDate || '').slice(0, 10);
+  const items: InvoiceLineItem[] = Array.isArray(inv.items)
+    ? (inv.items as Record<string, unknown>[]).map((it, idx) => ({
+        id: String(it.id ?? `li-${idx}`),
+        productId: it.productId ? String(it.productId) : undefined,
+        description: String(it.description || ''),
+        quantity: Number(it.quantity || 1),
+        unitPrice: Number(it.unitPrice || 0),
+        taxRatePct: Number(it.taxRatePct || 0),
+        lineTotal: Number(it.lineTotal || 0),
+      }))
+    : [];
+
+  return {
+    id: String(inv.id),
+    companyId,
+    invoiceNumber: String(inv.invoiceNumber || ''),
+    customerId: inv.customerId ? String(inv.customerId) : undefined,
+    clientName: String(customer?.companyName || customer?.name || 'Customer'),
+    clientEmail: customer?.email ? String(customer.email) : undefined,
+    clientGstin: customer?.taxId ? String(customer.taxId) : undefined,
+    clientAddress: customer?.billingAddress ? String(customer.billingAddress) : undefined,
+    issueDate: String(inv.issueDate || '').slice(0, 10),
+    dueDate,
+    dueLabel:
+      status === 'paid'
+        ? 'Paid in full'
+        : status === 'partially_paid'
+          ? 'Partially Paid'
+          : status === 'overdue'
+            ? 'Overdue'
+            : `Due ${dueDate}`,
+    items,
+    subtotal: Number(inv.subtotal || 0),
+    discountTotal: Number(inv.discountTotal || 0),
+    taxTotal: Number(inv.taxTotal || 0),
+    amount: Number(inv.totalAmount || 0),
+    amountPaid: Number(inv.amountPaid || 0),
+    balanceDue: Number(inv.balanceDue || 0),
+    status,
+    notes: inv.notes ? String(inv.notes) : undefined,
+  };
+}
+
+function mapApiBusinessPayment(p: Record<string, unknown>, companyId: string): BusinessPayment {
+  const inv = p.invoice as { invoiceNumber?: string } | null | undefined;
+  const bill = p.bill as { title?: string; providerName?: string } | null | undefined;
+  const acc = p.account as { name?: string } | null | undefined;
+  return {
+    id: String(p.id),
+    companyId,
+    invoiceId: p.invoiceId ? String(p.invoiceId) : undefined,
+    billId: p.billId ? String(p.billId) : undefined,
+    referenceLabel: String(inv?.invoiceNumber || bill?.title || p.referenceNo || 'Payment'),
+    counterparty: String(bill?.providerName || p.notes || 'Counterparty'),
+    direction: String(p.direction || 'INBOUND').toUpperCase() === 'OUTBOUND' ? 'outbound' : 'inbound',
+    amount: Number(p.amount || 0),
+    date: String(p.paymentDate || '').slice(0, 10),
+    method: mapApiPaymentMethod(p.paymentMethod),
+    accountName: String(acc?.name || 'Business Account'),
+    referenceNo: p.referenceNo ? String(p.referenceNo) : undefined,
+    notes: p.notes ? String(p.notes) : undefined,
+  };
+}
+
+function mapApiBusinessBill(b: Record<string, unknown>, companyId: string): BusinessBill {
+  const dueDate = String(b.dueDate || '').slice(0, 10);
+  const rawStatus = String(b.computedStatus || b.status || 'UPCOMING').toLowerCase();
+  const status: BusinessBill['status'] =
+    rawStatus === 'paid'
+      ? 'paid'
+      : rawStatus === 'overdue'
+        ? 'overdue'
+        : rawStatus === 'due_soon'
+          ? 'due_soon'
+          : 'upcoming';
+  const meta = computeBillDueMeta(dueDate, status);
+  const vendor = b.vendor as { name?: string; companyName?: string } | null | undefined;
+  const cat = b.category as { name?: string } | null | undefined;
+  const acc = b.account as { name?: string } | null | undefined;
+  return {
+    id: String(b.id),
+    companyId,
+    vendorId: b.vendorId ? String(b.vendorId) : undefined,
+    entryType: String(b.entryType || 'VENDOR_BILL').toUpperCase() === 'PURCHASE' ? 'purchase' : 'vendor_bill',
+    referenceNo: b.referenceNo ? String(b.referenceNo) : undefined,
+    title: String(b.title || ''),
+    vendorName: String(vendor?.companyName || vendor?.name || b.providerName || 'Vendor'),
+    category: String(cat?.name || 'Purchases'),
+    dueDate,
+    dueLabel: meta.dueLabel,
+    amount: Number(b.amount || 0),
+    status: meta.status,
+    autopay: Boolean(b.autopay),
+    paidDate: b.paidAt ? String(b.paidAt).slice(0, 10) : undefined,
+    paidAccountName: acc?.name ? String(acc.name) : undefined,
+    notes: b.notes ? String(b.notes) : undefined,
+  };
+}
+
+function mapApiBusinessBudget(b: Record<string, unknown>, companyId: string): BusinessBudget {
+  const rawScope = String(b.scope || 'OPERATING').toLowerCase() as BusinessBudget['scope'];
+  const validScope: BusinessBudget['scope'] =
+    rawScope === 'department' || rawScope === 'operating' || rawScope === 'project' || rawScope === 'revenue_target'
+      ? rawScope
+      : 'operating';
+  const cat = b.category as { name?: string } | null | undefined;
+  return {
+    id: String(b.id),
+    companyId,
+    name: String(b.name || ''),
+    scope: validScope,
+    scopeLabel: String(b.scopeLabel || b.name || 'Operating'),
+    category: String(cat?.name || 'Others'),
+    monthlyLimit: Number(b.limitAmount || 0),
+    spent: Number(b.actualAmount || 0),
+  };
+}
+
+function mapApiMemberRole(raw: unknown): 'Owner' | 'Admin' | 'Accountant' | 'Employee' {
+  switch (String(raw || 'EMPLOYEE').toUpperCase()) {
+    case 'OWNER':
+      return 'Owner';
+    case 'ADMIN':
+      return 'Admin';
+    case 'ACCOUNTANT':
+      return 'Accountant';
+    default:
+      return 'Employee';
+  }
+}
+
+function toApiMemberRole(role: 'Admin' | 'Accountant' | 'Employee'): 'ADMIN' | 'ACCOUNTANT' | 'EMPLOYEE' {
+  if (role === 'Admin') return 'ADMIN';
+  if (role === 'Accountant') return 'ACCOUNTANT';
+  return 'EMPLOYEE';
+}
+
 export interface EditTransactionPatch {
   date?: string;
   description?: string;
@@ -400,7 +760,12 @@ interface FinanceStoreValue {
   activeWorkspaceType: 'personal' | 'business';
   personalWorkspaceId: string | null;
   personalDataSource: 'mysql' | 'local-workspace';
+  authChecking: boolean;
   personalLoading: boolean;
+  personalSyncError: string | null;
+  businessLoading: boolean;
+  businessSyncError: string | null;
+  hasBusinessWorkspaces: boolean;
   businesses: BusinessWorkspaceData[];
   archivedBusinesses: BusinessWorkspaceData[];
   activeBusinessId: string;
@@ -409,8 +774,8 @@ interface FinanceStoreValue {
   setBusinessDateFilter: (filter: BusinessDateFilter) => void;
   switchToPersonal: () => void;
   switchToBusiness: (businessId: string) => void;
-  createBusinessWorkspace: (input: CreateBusinessWorkspaceInput) => void;
-  archiveBusinessWorkspace: (businessId: string) => void;
+  createBusinessWorkspace: (input: CreateBusinessWorkspaceInput) => Promise<boolean>;
+  archiveBusinessWorkspace: (businessId: string) => Promise<boolean>;
 
   // Theme, Auth & Sessions
   theme: 'dark' | 'light';
@@ -420,6 +785,8 @@ interface FinanceStoreValue {
   markEmailVerified: () => void;
   isAuthenticated: boolean;
   refreshPersonalWorkspace: () => Promise<void>;
+  retryPersonalSync: () => Promise<void>;
+  retryBusinessSync: () => Promise<void>;
   completeAuthenticatedSignIn: (fallbackName?: string, fallbackEmail?: string) => Promise<void>;
   signInDemo: (name?: string, email?: string) => void;
   signOutDemo: () => void;
@@ -480,7 +847,7 @@ interface FinanceStoreValue {
     }
   ) => Promise<boolean>;
   archiveAccount: (accountId: string) => Promise<boolean>;
-  restoreAccount: (accountId: string) => void;
+  restoreAccount: (accountId: string) => Promise<boolean>;
 
   addCategory: (input: CreatePersonalCategoryInput) => Promise<PersonalCategory | null>;
 
@@ -491,52 +858,53 @@ interface FinanceStoreValue {
   addTransactionAttachment: (
     transactionId: string,
     attachment: { fileName: string; mimeType: string; fileSizeBytes: number; storageUrl: string }
-  ) => void;
+  ) => Promise<boolean>;
 
-  addBudget: (input: CreatePersonalBudgetInput) => void;
+  addBudget: (input: CreatePersonalBudgetInput) => Promise<boolean>;
   editBudget: (
     budgetId: string,
     patch: { monthlyLimit: number; alertThresholdPct?: number }
-  ) => void;
-  deleteBudget: (budgetId: string) => void;
-  updateBudgetLimit: (category: string, newLimit: number) => void;
+  ) => Promise<boolean>;
+  deleteBudget: (budgetId: string) => Promise<boolean>;
+  updateBudgetLimit: (category: string, newLimit: number) => Promise<boolean>;
 
-  addGoal: (input: CreateGoalInput) => void;
+  addGoal: (input: CreateGoalInput) => Promise<boolean>;
   editGoal: (
     goalId: string,
     patch: { title: string; targetAmount: number; deadline: string; monthlyContribution: number }
-  ) => void;
-  contributeToGoal: (goalId: string, amount: number, fromAccountId?: string) => void;
-  completeGoal: (goalId: string) => void;
-  archiveGoal: (goalId: string) => void;
+  ) => Promise<boolean>;
+  contributeToGoal: (goalId: string, amount: number, fromAccountId?: string) => Promise<boolean>;
+  completeGoal: (goalId: string) => Promise<boolean>;
+  archiveGoal: (goalId: string) => Promise<boolean>;
 
-  addAsset: (input: CreatePersonalAssetInput) => void;
+  addAsset: (input: CreatePersonalAssetInput) => Promise<boolean>;
   updateAssetValuation: (
     assetId: string,
     patch: { name?: string; value: number; valuationDate: string; liquidity?: 'High' | 'Medium' | 'Low'; notes?: string }
-  ) => void;
-  deleteAsset: (assetId: string) => void;
-  addLiability: (input: CreatePersonalLiabilityInput) => void;
+  ) => Promise<boolean>;
+  deleteAsset: (assetId: string) => Promise<boolean>;
+  addLiability: (input: CreatePersonalLiabilityInput) => Promise<boolean>;
   updateLiabilityBalance: (
     liabilityId: string,
     patch: { name?: string; outstandingAmount: number; interestRate?: number; dueDate?: string; notes?: string }
-  ) => void;
-  deleteLiability: (liabilityId: string) => void;
+  ) => Promise<boolean>;
+  deleteLiability: (liabilityId: string) => Promise<boolean>;
 
-  addBill: (input: CreatePersonalBillInput) => void;
+  addBill: (input: CreatePersonalBillInput) => Promise<boolean>;
   editBill: (
     billId: string,
     patch: { title: string; provider: string; amount: number; dueDate: string; autopay: boolean; notes?: string }
-  ) => void;
-  deleteBill: (billId: string) => void;
+  ) => Promise<boolean>;
+  deleteBill: (billId: string) => Promise<boolean>;
   markBillPaid: (
     billId: string,
     options?: { accountId?: string; paymentMethod?: string }
-  ) => void;
-  toggleBillAutopay: (billId: string) => void;
+  ) => Promise<boolean>;
+  toggleBillAutopay: (billId: string) => Promise<boolean>;
 
-  applySuggestedBudgetAction: (messageId: string, action: SuggestedBudgetAction) => void;
-  sendAiPrompt: (prompt: string) => void;
+  applySuggestedBudgetAction: (messageId: string, action: SuggestedBudgetAction) => Promise<boolean>;
+  aiSending: boolean;
+  sendAiPrompt: (prompt: string) => Promise<void>;
   markAllNotificationsRead: () => void;
   markInvoicePaid: (invoiceId: string) => void;
 
@@ -555,14 +923,14 @@ interface FinanceStoreValue {
     website?: string;
     currency?: BusinessCurrency;
     fiscalYearStartMonth?: number;
-  }) => void;
+  }) => Promise<boolean>;
   addBusinessAccount: (input: {
     name: string;
     bankName: string;
     accountType: BusinessAccount['accountType'];
     maskedNumber?: string;
     openingBalance: number;
-  }) => void;
+  }) => Promise<boolean>;
   updateBusinessAccount: (
     accountId: string,
     patch: {
@@ -571,24 +939,24 @@ interface FinanceStoreValue {
       accountType: BusinessAccount['accountType'];
       maskedNumber?: string;
     }
-  ) => void;
-  archiveBusinessAccount: (accountId: string) => void;
-  restoreBusinessAccount: (accountId: string) => void;
+  ) => Promise<boolean>;
+  archiveBusinessAccount: (accountId: string) => Promise<boolean>;
+  restoreBusinessAccount: (accountId: string) => Promise<boolean>;
 
-  addBusinessCategory: (name: string, kind: 'income' | 'expense') => void;
-  addBusinessTransaction: (input: CreateBusinessTransactionInput) => void;
+  addBusinessCategory: (name: string, kind: 'income' | 'expense') => Promise<boolean>;
+  addBusinessTransaction: (input: CreateBusinessTransactionInput) => Promise<boolean>;
   addBusinessTransfer: (input: {
     fromAccountId: string;
     toAccountId: string;
     amount: number;
     date: string;
     notes?: string;
-  }) => void;
+  }) => Promise<boolean>;
   addBusinessTransactionAttachment: (
     txId: string,
     attachment: Omit<BusinessAttachment, 'id' | 'uploadedAt'>
-  ) => void;
-  deleteBusinessTransaction: (txId: string) => void;
+  ) => Promise<boolean>;
+  deleteBusinessTransaction: (txId: string) => Promise<boolean>;
 
   addBusinessParty: (input: {
     name: string;
@@ -599,11 +967,11 @@ interface FinanceStoreValue {
     paymentTermsDays?: number;
     role: 'customer' | 'vendor';
     gstin: string;
-  }) => void;
+  }) => Promise<boolean>;
   updateBusinessParty: (
     partyId: string,
     patch: Partial<Omit<BusinessParty, 'id' | 'companyId'>>
-  ) => void;
+  ) => Promise<boolean>;
 
   addBusinessProduct: (input: {
     sku: string;
@@ -613,14 +981,14 @@ interface FinanceStoreValue {
     unitPrice: number;
     gstRate: number;
     active?: boolean;
-  }) => void;
+  }) => Promise<boolean>;
   updateBusinessProduct: (
     productId: string,
     patch: Partial<Omit<BusinessProduct, 'id' | 'companyId'>>
-  ) => void;
-  toggleBusinessProductActive: (productId: string) => void;
+  ) => Promise<boolean>;
+  toggleBusinessProductActive: (productId: string) => Promise<boolean>;
 
-  addCompanyInvoice: (input: CreateInvoiceInput) => void;
+  addCompanyInvoice: (input: CreateInvoiceInput) => Promise<boolean>;
   updateCompanyInvoice: (
     invoiceId: string,
     patch: {
@@ -633,7 +1001,7 @@ interface FinanceStoreValue {
       notes?: string;
       items?: Omit<InvoiceLineItem, 'id' | 'lineTotal'>[];
     }
-  ) => void;
+  ) => Promise<boolean>;
   recordInvoicePayment: (input: {
     invoiceId: string;
     amount: number;
@@ -642,7 +1010,7 @@ interface FinanceStoreValue {
     accountId: string;
     referenceNo?: string;
     notes?: string;
-  }) => boolean;
+  }) => Promise<boolean>;
 
   addBusinessBill: (input: {
     entryType: BusinessBillEntryType;
@@ -655,12 +1023,12 @@ interface FinanceStoreValue {
     dueDate: string;
     autopay?: boolean;
     notes?: string;
-  }) => void;
+  }) => Promise<boolean>;
   updateBusinessBill: (
     billId: string,
     patch: Partial<Omit<BusinessBill, 'id' | 'companyId'>>
-  ) => void;
-  deleteBusinessBill: (billId: string) => void;
+  ) => Promise<boolean>;
+  deleteBusinessBill: (billId: string) => Promise<boolean>;
   payBusinessBill: (
     billId: string,
     options?: {
@@ -669,8 +1037,8 @@ interface FinanceStoreValue {
       paymentDate?: string;
       referenceNo?: string;
     }
-  ) => void;
-  toggleBusinessBillAutopay: (billId: string) => void;
+  ) => Promise<boolean>;
+  toggleBusinessBillAutopay: (billId: string) => Promise<boolean>;
 
   contributeBusinessGoal: (goalId: string, amount: number) => void;
   addBusinessBudget: (input: {
@@ -679,23 +1047,24 @@ interface FinanceStoreValue {
     scopeLabel: string;
     category: string;
     monthlyLimit: number;
-  }) => void;
+  }) => Promise<boolean>;
   updateBusinessBudget: (
     budgetId: string,
     patch: Partial<Omit<BusinessBudget, 'id' | 'companyId'>>
-  ) => void;
-  deleteBusinessBudget: (budgetId: string) => void;
-  updateBusinessBudgetLimit: (category: string, newLimit: number) => void;
+  ) => Promise<boolean>;
+  deleteBusinessBudget: (budgetId: string) => Promise<boolean>;
+  updateBusinessBudgetLimit: (category: string, newLimit: number) => Promise<boolean>;
 
-  sendBusinessAiPrompt: (prompt: string) => void;
-  inviteBusinessMember: (email: string, role: 'Admin' | 'Accountant' | 'Employee') => void;
-  acceptBusinessInvitation: (invitationId: string) => void;
-  revokeBusinessInvitation: (invitationId: string) => void;
+  businessAiSending: boolean;
+  sendBusinessAiPrompt: (prompt: string) => Promise<void>;
+  inviteBusinessMember: (email: string, role: 'Admin' | 'Accountant' | 'Employee') => Promise<boolean>;
+  acceptBusinessInvitation: (invitationId: string) => Promise<boolean>;
+  revokeBusinessInvitation: (invitationId: string) => Promise<boolean>;
   changeBusinessMemberRole: (
     memberId: string,
     role: 'Admin' | 'Accountant' | 'Employee'
-  ) => void;
-  removeBusinessMember: (memberId: string) => void;
+  ) => Promise<boolean>;
+  removeBusinessMember: (memberId: string) => Promise<boolean>;
 
   // Global Modal Triggers
   isAddTxOpen: boolean;
@@ -719,53 +1088,56 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
   const [activeWorkspaceType, setActiveWorkspaceType] = useState<'personal' | 'business'>(() =>
     resolveInitialRoute().startsWith('/business') ? 'business' : 'personal'
   );
-  const [businesses, setBusinesses] = useState<BusinessWorkspaceData[]>(() =>
-    loadBusinessWorkspaces(DEMO_DATA_METADATA.user.email)
-  );
-  const [activeBusinessId, setActiveBusinessId] = useState<string>(
-    () => loadBusinessWorkspaces(DEMO_DATA_METADATA.user.email)[0]?.id ?? DEMO_BUSINESS_WORKSPACES[0].id
-  );
+  const [businesses, setBusinesses] = useState<BusinessWorkspaceData[]>([]);
+  const [activeBusinessId, setActiveBusinessId] = useState<string>('');
   const [businessDateFilter, setBusinessDateFilter] =
     useState<BusinessDateFilter>('this_month');
 
   const [theme, setTheme] = useState<'dark' | 'light'>('dark');
-  const [isAuthenticated, setIsAuthenticated] = useState(true);
-  const [emailVerified, setEmailVerified] = useState(true);
-  const [user, setUser] = useState(DEMO_DATA_METADATA.user);
+  const [authChecking, setAuthChecking] = useState(true);
+  const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [emailVerified, setEmailVerified] = useState(false);
+  const [user, setUser] = useState(DEFAULT_USER_PROFILE);
   const [personalWorkspaceId, setPersonalWorkspaceId] = useState<string | null>(null);
   const [personalDataSource, setPersonalDataSource] = useState<'mysql' | 'local-workspace'>(
     'local-workspace'
   );
   const [personalLoading, setPersonalLoading] = useState(false);
+  const [personalSyncError, setPersonalSyncError] = useState<string | null>(null);
+  const [businessLoading, setBusinessLoading] = useState(false);
+  const [businessSyncError, setBusinessSyncError] = useState<string | null>(null);
+  const [aiSending, setAiSending] = useState(false);
+  const [businessAiSending, setBusinessAiSending] = useState(false);
+
+  const personalSyncEpochRef = useRef(0);
+  const businessSyncEpochRef = useRef(0);
+  const businessCategoryIdsRef = useRef<Record<string, Record<string, string>>>({});
 
   const [sessions, setSessions] = useState([
     {
       id: 'sess-current',
-      device: 'Chrome on Linux · HTTP-Only Session Cookie',
-      location: 'Bengaluru, IN',
+      device: 'Current Browser · HTTP-Only Session Cookie',
+      location: 'Verified Session',
       lastActive: 'Active now',
       isCurrent: true,
     },
   ]);
 
   // Personal Finance state — strictly isolated from Business and NEVER pre-populated with demonstration values
-  const initialLedger = useMemo(() => loadPersonalLedger(DEMO_DATA_METADATA.user.email), []);
-  const [accounts, setAccounts] = useState<FinancialAccount[]>(initialLedger.accounts);
+  const [accounts, setAccounts] = useState<FinancialAccount[]>([]);
   const [personalCategories, setPersonalCategories] = useState<PersonalCategory[]>(
-    initialLedger.categories
+    DEFAULT_PERSONAL_CATEGORIES
   );
-  const [assetsLiabilities, setAssetsLiabilities] = useState<AssetLiabilityItem[]>(
-    initialLedger.assetsLiabilities
-  );
-  const [transactions, setTransactions] = useState<Transaction[]>(initialLedger.transactions);
+  const [assetsLiabilities, setAssetsLiabilities] = useState<AssetLiabilityItem[]>([]);
+  const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [rawBudgets, setRawBudgets] = useState<
     Omit<BudgetItem, 'spent' | 'previousMonthSpent'>[]
-  >(initialLedger.budgets);
-  const [goals, setGoals] = useState<SavingsGoal[]>(initialLedger.goals);
-  const [bills, setBills] = useState<BillReminder[]>(initialLedger.bills);
+  >([]);
+  const [goals, setGoals] = useState<SavingsGoal[]>([]);
+  const [bills, setBills] = useState<BillReminder[]>([]);
 
-  // Legacy business demo state (strictly separate from personal finance)
-  const [invoices, setInvoices] = useState<BusinessInvoice[]>(DEMO_INVOICES);
+  // Legacy compatibility state (strictly empty unless seeded in demo mode)
+  const [invoices, setInvoices] = useState<BusinessInvoice[]>([]);
   const [contacts] = useState<BusinessContact[]>(DEMO_CONTACTS);
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [globalSearch, setGlobalSearch] = useState('');
@@ -790,7 +1162,7 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
 
   // Persist user's personal finance ledger changes locally ONLY when authenticated in local-workspace mode
   useEffect(() => {
-    if (personalDataSource !== 'local-workspace' || !isAuthenticated) return;
+    if (personalDataSource !== 'local-workspace' || !isAuthenticated || !user.email) return;
     savePersonalLedger(user.email, {
       accounts,
       categories: personalCategories,
@@ -813,13 +1185,14 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
     bills,
   ]);
 
-  // Persist user's isolated Business Workspaces locally across reloads
+  // Persist Business Workspaces locally ONLY in local-workspace mode (never persist MySQL records or placeholder)
   useEffect(() => {
+    if (personalDataSource !== 'local-workspace' || !isAuthenticated || !user.email) return;
     saveBusinessWorkspaces(user.email, businesses);
-  }, [user.email, businesses]);
+  }, [personalDataSource, isAuthenticated, user.email, businesses]);
 
-  const fetchAllPersonalTransactions = useCallback(async (workspaceId: string): Promise<Transaction[]> => {
-    const collected: Transaction[] = [];
+  const fetchAllWorkspaceTransactions = useCallback(async (workspaceId: string): Promise<Record<string, unknown>[]> => {
+    const collected: Record<string, unknown>[] = [];
     const maxPages = 25;
     let page = 1;
     let totalPages = 1;
@@ -830,9 +1203,7 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
         workspaceId
       );
       const rows = Array.isArray(res.data) ? (res.data as Record<string, unknown>[]) : [];
-      for (const row of rows) {
-        collected.push(mapApiTransaction(row));
-      }
+      collected.push(...rows);
       totalPages = res.meta?.pagination?.totalPages ?? 1;
       if (rows.length === 0) break;
       page += 1;
@@ -840,12 +1211,22 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
     return collected;
   }, []);
 
+  const fetchAllPersonalTransactions = useCallback(
+    async (workspaceId: string): Promise<Transaction[]> => {
+      const rows = await fetchAllWorkspaceTransactions(workspaceId);
+      return rows.map(mapApiTransaction);
+    },
+    [fetchAllWorkspaceTransactions]
+  );
+
   const loadPersonalWorkspaceFromApi = useCallback(
     async (workspaceId: string): Promise<void> => {
+      const epoch = ++personalSyncEpochRef.current;
       const [dash, fullTransactions] = await Promise.all([
         financeApiClient.getPersonalDashboard(workspaceId),
         fetchAllPersonalTransactions(workspaceId),
       ]);
+      if (epoch !== personalSyncEpochRef.current) return;
       if (!dash.data) {
         throw new Error('Personal workspace dashboard payload was empty.');
       }
@@ -948,40 +1329,277 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
           })
         );
       }
+      setPersonalSyncError(null);
     },
     [fetchAllPersonalTransactions]
   );
+
+  const loadBusinessWorkspacesFromApi = useCallback(async (): Promise<BusinessWorkspaceData[]> => {
+    const epoch = ++businessSyncEpochRef.current;
+    const bizRes = await financeApiClient.listBusinesses();
+    const rawBusinesses = Array.isArray(bizRes.data)
+      ? (bizRes.data as Record<string, unknown>[]).filter(
+          (b) => !b.workspaceArchivedAt && b.workspaceIsActive !== false && !b.archivedAt
+        )
+      : [];
+
+    const hydrated = await Promise.all(
+      rawBusinesses.map(async (b): Promise<BusinessWorkspaceData> => {
+        const wsId = String(b.workspaceId || b.id);
+        const [
+          accRes,
+          catRes,
+          txRows,
+          custRes,
+          vendRes,
+          prodRes,
+          invRes,
+          payRes,
+          billRes,
+          budgetRes,
+          memberRes,
+          inviteRes,
+        ] = await Promise.all([
+          financeApiClient.listAccounts(true, wsId),
+          financeApiClient.listCategories(undefined, wsId),
+          fetchAllWorkspaceTransactions(wsId),
+          financeApiClient.listCustomers(wsId),
+          financeApiClient.listVendors(wsId),
+          financeApiClient.listProducts(wsId),
+          financeApiClient.listInvoices(wsId),
+          financeApiClient.listPayments(wsId),
+          financeApiClient.listBills(wsId),
+          financeApiClient.listBudgets(wsId),
+          financeApiClient.listWorkspaceMembers(wsId).catch(() => ({ data: [] })),
+          financeApiClient.listWorkspaceInvitations(wsId).catch(() => ({ data: [] })),
+        ]);
+
+        const rawCats = Array.isArray(catRes.data) ? (catRes.data as Record<string, unknown>[]) : [];
+        const catMap: Record<string, string> = {};
+        const incomeCats: string[] = [];
+        const expenseCats: string[] = [];
+        for (const c of rawCats) {
+          const catName = String(c.name || '').trim();
+          if (!catName) continue;
+          const catKind = String(c.kind || 'EXPENSE').toUpperCase();
+          catMap[`${catKind}:${catName.toLowerCase()}`] = String(c.id);
+          if (catKind === 'INCOME') {
+            if (!incomeCats.includes(catName)) incomeCats.push(catName);
+          } else if (catKind === 'EXPENSE') {
+            if (!expenseCats.includes(catName)) expenseCats.push(catName);
+          }
+        }
+        businessCategoryIdsRef.current[wsId] = catMap;
+
+        const mappedAccounts = (Array.isArray(accRes.data) ? (accRes.data as Record<string, unknown>[]) : []).map(
+          (a) => mapApiBusinessAccount(a, wsId)
+        );
+        const mappedTxs = txRows
+          .filter((t) => String(t.status || 'CLEARED').toUpperCase() !== 'VOID')
+          .map((t) => mapApiBusinessTransaction(t, wsId));
+        const mappedCustomers = (
+          Array.isArray(custRes.data) ? (custRes.data as Record<string, unknown>[]) : []
+        ).map((c) => mapApiBusinessParty(c, 'customer', wsId));
+        const mappedVendors = (
+          Array.isArray(vendRes.data) ? (vendRes.data as Record<string, unknown>[]) : []
+        ).map((v) => mapApiBusinessParty(v, 'vendor', wsId));
+        const mappedProducts = (
+          Array.isArray(prodRes.data) ? (prodRes.data as Record<string, unknown>[]) : []
+        ).map((p) => mapApiBusinessProduct(p, wsId));
+        const mappedInvoices = (
+          Array.isArray(invRes.data) ? (invRes.data as Record<string, unknown>[]) : []
+        ).map((inv) => mapApiCompanyInvoice(inv, wsId));
+        const mappedPayments = (
+          Array.isArray(payRes.data) ? (payRes.data as Record<string, unknown>[]) : []
+        ).map((p) => mapApiBusinessPayment(p, wsId));
+        const mappedBills = (
+          Array.isArray(billRes.data) ? (billRes.data as Record<string, unknown>[]) : []
+        ).map((bl) => mapApiBusinessBill(bl, wsId));
+        const mappedBudgets = (
+          Array.isArray(budgetRes.data) ? (budgetRes.data as Record<string, unknown>[]) : []
+        ).map((bd) => mapApiBusinessBudget(bd, wsId));
+
+        const mappedTeam = (Array.isArray(memberRes.data) ? memberRes.data : []).map((m) => ({
+          id: String(m.id),
+          companyId: wsId,
+          name: String(m.user?.profile?.fullName || m.user?.email || 'Member'),
+          email: String(m.user?.email || ''),
+          role: mapApiMemberRole(m.role),
+          status: (String(m.status || 'ACTIVE').toUpperCase() === 'ACTIVE' ? 'Active' : 'Invited') as
+            | 'Active'
+            | 'Invited',
+          lastActive: m.joinedAt ? String(m.joinedAt).slice(0, 10) : 'Active',
+        }));
+
+        const mappedInvitations = (Array.isArray(inviteRes.data) ? inviteRes.data : [])
+          .filter((i) => String(i.status || 'PENDING').toUpperCase() !== 'EXPIRED')
+          .map((i) => ({
+            id: String(i.id),
+            companyId: wsId,
+            email: String(i.email),
+            role: (mapApiMemberRole(i.role) === 'Admin'
+              ? 'Admin'
+              : mapApiMemberRole(i.role) === 'Accountant'
+                ? 'Accountant'
+                : 'Employee') as 'Admin' | 'Accountant' | 'Employee',
+            status: (String(i.status) === 'ACCEPTED'
+              ? 'Accepted'
+              : String(i.status) === 'REVOKED'
+                ? 'Revoked'
+                : 'Pending') as 'Pending' | 'Accepted' | 'Revoked',
+            token: String(i.token || ''),
+            sentAt: String(i.createdAt || '').slice(0, 10),
+            expiresAt: String(i.expiresAt || '').slice(0, 10),
+          }));
+
+        const companyName = String(
+          b.displayName || b.workspaceName || b.legalName || 'Business Workspace'
+        );
+
+        return {
+          id: wsId,
+          name: companyName,
+          legalName: String(b.legalName || companyName),
+          businessType: String(b.businessType || 'Private Limited') as BusinessEntityType,
+          tagline: `${String(b.industry || 'Business')} Workspace`,
+          industry: String(b.industry || 'General Services'),
+          gstin: String(b.taxId || ''),
+          address: String(b.addressLine1 || ''),
+          city: String(b.city || ''),
+          country: String(b.country || 'India'),
+          contactEmail: String(b.contactEmail || ''),
+          contactPhone: String(b.contactPhone || ''),
+          website: b.website ? String(b.website) : undefined,
+          currency: normalizeBusinessCurrency(b.baseCurrency),
+          fiscalYearStartMonth: Number(b.fiscalYearStartMonth || 4),
+          createdAt: String(b.createdAt || new Date().toISOString()).slice(0, 10),
+          archived: Boolean(b.archivedAt || b.workspaceArchivedAt),
+          customIncomeCategories:
+            incomeCats.length > 0 ? incomeCats : ['Client Revenue', 'Subscription Revenue', 'Consulting'],
+          customExpenseCategories:
+            expenseCats.length > 0
+              ? expenseCats
+              : ['Salaries', 'Marketing', 'Utilities', 'Purchases', 'Others'],
+          accounts: mappedAccounts,
+          transactions: mappedTxs,
+          invoices: mappedInvoices,
+          payments: mappedPayments,
+          bills: mappedBills,
+          goals: [],
+          products: mappedProducts,
+          team: mappedTeam,
+          invitations: mappedInvitations,
+          parties: [...mappedCustomers, ...mappedVendors],
+          budgets: mappedBudgets,
+          aiMessages: [
+            {
+              id: `${wsId}-ai-welcome`,
+              role: 'assistant',
+              timestamp: 'Now',
+              content: `${companyName} business workspace synchronized. Ask me about revenue, expenses, receivables, GST, or cash flow.`,
+            },
+          ],
+        };
+      })
+    );
+
+    if (epoch !== businessSyncEpochRef.current) return hydrated;
+
+    setBusinesses(hydrated);
+    setBusinessSyncError(null);
+    setActiveBusinessId((prev) => {
+      if (prev && hydrated.some((h) => h.id === prev && !h.archived)) return prev;
+      try {
+        const storedPref =
+          typeof window !== 'undefined'
+            ? window.sessionStorage.getItem('fintrack_last_workspace_pref')
+            : null;
+        if (storedPref && hydrated.some((h) => h.id === storedPref && !h.archived)) {
+          return storedPref;
+        }
+      } catch {
+        // ignore storage restrictions
+      }
+      return hydrated[0]?.id ?? '';
+    });
+
+    return hydrated;
+  }, [fetchAllWorkspaceTransactions]);
 
   const refreshPersonalWorkspace = useCallback(async () => {
     if (personalDataSource !== 'mysql' || !personalWorkspaceId) return;
     setPersonalLoading(true);
     try {
       await loadPersonalWorkspaceFromApi(personalWorkspaceId);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to synchronize personal workspace.';
+      setPersonalSyncError(msg);
+      toast.error(msg);
     } finally {
       setPersonalLoading(false);
     }
   }, [loadPersonalWorkspaceFromApi, personalDataSource, personalWorkspaceId]);
 
-  // Probe live backend health & hydrate authenticated Personal Finance workspace if MySQL/TiDB is connected
+  const retryPersonalSync = useCallback(async () => {
+    await refreshPersonalWorkspace();
+  }, [refreshPersonalWorkspace]);
+
+  const retryBusinessSync = useCallback(async () => {
+    if (personalDataSource !== 'mysql' || !isAuthenticated) return;
+    setBusinessLoading(true);
+    try {
+      await loadBusinessWorkspacesFromApi();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to synchronize business workspaces.';
+      setBusinessSyncError(msg);
+      toast.error(msg);
+    } finally {
+      setBusinessLoading(false);
+    }
+  }, [isAuthenticated, loadBusinessWorkspacesFromApi, personalDataSource]);
+
+  // Probe live backend health & hydrate authenticated Personal + Business workspaces
   useEffect(() => {
     let cancelled = false;
     async function hydrateFromApiIfConnected() {
+      setAuthChecking(true);
       setPersonalLoading(true);
       try {
         const health = await financeApiClient.checkHealth();
         if (cancelled) return;
         if (!health.data?.database?.connected) {
           setPersonalDataSource('local-workspace');
+          const demoEmail = DEMO_DATA_METADATA.user.email;
+          const loaded = loadPersonalLedger(demoEmail);
+          const localBiz = loadBusinessWorkspaces(demoEmail);
+          setUser(DEMO_DATA_METADATA.user);
+          setEmailVerified(true);
+          setIsAuthenticated(true);
+          setAccounts(loaded.accounts);
+          setPersonalCategories(loaded.categories);
+          setTransactions(loaded.transactions);
+          setRawBudgets(loaded.budgets);
+          setGoals(loaded.goals);
+          setAssetsLiabilities(loaded.assetsLiabilities);
+          setBills(loaded.bills);
+          setBusinesses(localBiz);
+          setActiveBusinessId(localBiz[0]?.id ?? '');
           return;
         }
 
+        setPersonalDataSource('mysql');
         try {
           const meRes = await financeApiClient.request<{
             id?: string;
             email?: string;
             emailVerifiedAt?: string | null;
             profile?: { fullName?: string } | null;
-            user?: { id: string; email: string; emailVerifiedAt: string | null; profile?: { fullName?: string } | null };
+            user?: {
+              id: string;
+              email: string;
+              emailVerifiedAt: string | null;
+              profile?: { fullName?: string } | null;
+            };
             workspaces: { id: string; name: string; type: 'PERSONAL' | 'BUSINESS' }[];
           }>('/auth/me');
           if (cancelled || !meRes.data) return;
@@ -989,25 +1607,36 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
           const authUser = meRes.data.user ?? meRes.data;
           const resolvedEmail = authUser.email || '';
           const resolvedName = authUser.profile?.fullName?.trim() || resolvedEmail || 'FinTrack User';
-          setUser((prev) => ({
-            ...prev,
+          setUser({
             name: resolvedName,
-            email: resolvedEmail || prev.email,
+            email: resolvedEmail,
+            plan: 'Authenticated Workspace',
             initials: buildUserInitials(resolvedName),
-          }));
+          });
           setEmailVerified(Boolean(authUser.emailVerifiedAt));
           setIsAuthenticated(true);
 
           const personalWs = Array.isArray(meRes.data.workspaces)
             ? meRes.data.workspaces.find((w) => w.type === 'PERSONAL')
             : undefined;
-          if (!personalWs) return;
-
-          setPersonalWorkspaceId(personalWs.id);
-          financeApiClient.setActiveWorkspaceId(personalWs.id);
-          setPersonalDataSource('mysql');
-
-          await loadPersonalWorkspaceFromApi(personalWs.id);
+          if (personalWs) {
+            setPersonalWorkspaceId(personalWs.id);
+            financeApiClient.setActiveWorkspaceId(personalWs.id);
+            await loadPersonalWorkspaceFromApi(personalWs.id);
+          }
+          if (cancelled) return;
+          setBusinessLoading(true);
+          try {
+            await loadBusinessWorkspacesFromApi();
+          } catch (bizErr) {
+            if (!cancelled) {
+              setBusinessSyncError(
+                bizErr instanceof Error ? bizErr.message : 'Failed to synchronize business workspaces.'
+              );
+            }
+          } finally {
+            if (!cancelled) setBusinessLoading(false);
+          }
         } catch (authErr) {
           if (cancelled) return;
           const status =
@@ -1019,12 +1648,16 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
             setPersonalWorkspaceId(null);
             financeApiClient.setActiveWorkspaceId(null);
             setIsAuthenticated(false);
+            setUser(DEFAULT_USER_PROFILE);
             setAccounts([]);
             setTransactions([]);
             setRawBudgets([]);
             setGoals([]);
             setAssetsLiabilities([]);
             setBills([]);
+            setBusinesses([]);
+            setActiveBusinessId('');
+            setNotifications([]);
             const currentPath = resolveInitialRoute();
             const isAuthPath =
               currentPath === '/login' ||
@@ -1040,26 +1673,45 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
             }
             return;
           }
-          toast.error(
+          const msg =
             authErr instanceof Error
               ? `Failed to synchronize your account from the database: ${authErr.message}`
-              : 'Failed to synchronize your account from the database.'
-          );
+              : 'Failed to synchronize your account from the database.';
+          setPersonalSyncError(msg);
+          toast.error(msg);
         }
       } catch {
-        // Backend health endpoint unreachable (e.g. offline/static preview) — stay in local-workspace mode
+        // Backend health endpoint unreachable (offline/static preview) — fall back to local preview mode
         if (!cancelled) {
           setPersonalDataSource('local-workspace');
+          const demoEmail = DEMO_DATA_METADATA.user.email;
+          const loaded = loadPersonalLedger(demoEmail);
+          const localBiz = loadBusinessWorkspaces(demoEmail);
+          setUser(DEMO_DATA_METADATA.user);
+          setEmailVerified(true);
+          setIsAuthenticated(true);
+          setAccounts(loaded.accounts);
+          setPersonalCategories(loaded.categories);
+          setTransactions(loaded.transactions);
+          setRawBudgets(loaded.budgets);
+          setGoals(loaded.goals);
+          setAssetsLiabilities(loaded.assetsLiabilities);
+          setBills(loaded.bills);
+          setBusinesses(localBiz);
+          setActiveBusinessId(localBiz[0]?.id ?? '');
         }
       } finally {
-        if (!cancelled) setPersonalLoading(false);
+        if (!cancelled) {
+          setPersonalLoading(false);
+          setAuthChecking(false);
+        }
       }
     }
     void hydrateFromApiIfConnected();
     return () => {
       cancelled = true;
     };
-  }, [loadPersonalWorkspaceFromApi]);
+  }, [loadBusinessWorkspacesFromApi, loadPersonalWorkspaceFromApi]);
 
   const activeBusinesses = useMemo(
     () => businesses.filter((b) => !b.archived),
@@ -1071,11 +1723,14 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
     [businesses]
   );
 
+  const hasBusinessWorkspaces = activeBusinesses.length > 0;
+
   const activeBusiness = useMemo(
     () =>
       activeBusinesses.find((b) => b.id === activeBusinessId) ??
       activeBusinesses[0] ??
-      businesses[0],
+      businesses[0] ??
+      EMPTY_BUSINESS_PLACEHOLDER,
     [activeBusinesses, activeBusinessId, businesses]
   );
 
@@ -1161,7 +1816,43 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
   );
 
   const createBusinessWorkspace = useCallback(
-    (input: CreateBusinessWorkspaceInput) => {
+    async (input: CreateBusinessWorkspaceInput): Promise<boolean> => {
+      if (personalDataSource === 'mysql') {
+        try {
+          await financeApiClient.createBusiness({
+            legalName: input.name.trim(),
+            displayName: input.name.trim(),
+            businessType: input.businessType ?? 'Private Limited',
+            industry: input.industry.trim() || 'Technology & Services',
+            taxId: input.gstin?.trim() || undefined,
+            contactEmail: input.contactEmail?.trim() || undefined,
+            contactPhone: input.contactPhone?.trim() || undefined,
+            baseCurrency: input.currency ?? 'INR',
+            fiscalYearStartMonth: input.fiscalYearStartMonth ?? 4,
+            openingCashBalance: roundBizMoney(Math.max(0, input.openingBalance ?? 0)),
+            addressLine1: input.address?.trim() || undefined,
+            city: input.city?.trim() || undefined,
+            country: input.country?.trim() || undefined,
+          });
+          const refreshed = await loadBusinessWorkspacesFromApi();
+          const newest =
+            refreshed.find(
+              (b) => b.name.toLowerCase() === input.name.trim().toLowerCase()
+            ) ?? refreshed[refreshed.length - 1];
+          if (newest) {
+            setActiveBusinessId(newest.id);
+          }
+          setActiveWorkspaceType('business');
+          setGlobalSearch('');
+          navigate('/business');
+          toast.success(`Created "${input.name.trim()}" Business Workspace`);
+          return true;
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : 'Failed to create business workspace');
+          return false;
+        }
+      }
+
       const created = createStarterBusinessWorkspace(input);
       setBusinesses((prev) => [...prev, created]);
       setActiveBusinessId(created.id);
@@ -1169,40 +1860,39 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
       setGlobalSearch('');
       navigate('/business');
       toast.success(`Created "${created.name}" Business Workspace`);
-      void systemApiClient
-        .recordAuditEvent(
-          {
-            scope: 'business',
-            workspaceKey: `business:${created.id}`,
-            workspaceName: created.name,
-            currency: created.currency,
-            actorRole: 'OWNER',
-          },
-          {
-            action: 'WORKSPACE_CREATED',
-            entityType: 'BusinessWorkspace',
-            entityId: created.id,
-            summary: `Created new isolated business workspace "${created.name}" (${created.industry}).`,
-            metadata: { businessType: created.businessType, currency: created.currency },
-          }
-        )
-        .catch(() => undefined);
+      return true;
     },
-    [navigate]
+    [loadBusinessWorkspacesFromApi, navigate, personalDataSource]
   );
 
   const archiveBusinessWorkspace = useCallback(
-    (businessId: string) => {
+    async (businessId: string): Promise<boolean> => {
       const target = businesses.find((b) => b.id === businessId);
-      if (!target) return;
+      if (!target) return false;
+      if (personalDataSource === 'mysql' && isNumericDbId(businessId)) {
+        try {
+          await financeApiClient.archiveBusiness(businessId);
+          setBusinesses((prev) =>
+            prev.map((b) => (b.id === businessId ? { ...b, archived: true } : b))
+          );
+          setActiveWorkspaceType('personal');
+          navigate('/dashboard');
+          toast.success(`Archived "${target.name}". Switched back to Personal Finance.`);
+          return true;
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : 'Failed to archive business workspace');
+          return false;
+        }
+      }
       setBusinesses((prev) =>
         prev.map((b) => (b.id === businessId ? { ...b, archived: true } : b))
       );
       setActiveWorkspaceType('personal');
       navigate('/dashboard');
       toast.success(`Archived "${target.name}". Switched back to Personal Finance.`);
+      return true;
     },
-    [businesses, navigate]
+    [businesses, navigate, personalDataSource]
   );
 
   const toggleTheme = useCallback(() => {
@@ -1223,7 +1913,12 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
           email?: string;
           emailVerifiedAt?: string | null;
           profile?: { fullName?: string } | null;
-          user?: { id: string; email: string; emailVerifiedAt: string | null; profile?: { fullName?: string } | null };
+          user?: {
+            id: string;
+            email: string;
+            emailVerifiedAt: string | null;
+            profile?: { fullName?: string } | null;
+          };
           workspaces: { id: string; name: string; type: 'PERSONAL' | 'BUSINESS' }[];
         }>('/auth/me');
 
@@ -1238,12 +1933,12 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
           fallbackName?.trim() ||
           resolvedEmail;
 
-        setUser((prev) => ({
-          ...prev,
+        setUser({
           name: resolvedName,
           email: resolvedEmail,
+          plan: 'Authenticated Workspace',
           initials: buildUserInitials(resolvedName),
-        }));
+        });
         setEmailVerified(Boolean(authUser.emailVerifiedAt));
         setIsAuthenticated(true);
 
@@ -1258,7 +1953,15 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
         financeApiClient.setActiveWorkspaceId(personalWs.id);
         setPersonalDataSource('mysql');
 
-        await loadPersonalWorkspaceFromApi(personalWs.id);
+        await Promise.all([
+          loadPersonalWorkspaceFromApi(personalWs.id),
+          loadBusinessWorkspacesFromApi().catch((bizErr) => {
+            setBusinessSyncError(
+              bizErr instanceof Error ? bizErr.message : 'Failed to synchronize business workspaces.'
+            );
+            return [];
+          }),
+        ]);
 
         // DEFAULT WORKSPACE RULE: Fresh login always opens Personal Finance Dashboard
         setActiveWorkspaceType('personal');
@@ -1266,55 +1969,78 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
         navigate('/dashboard');
       } finally {
         setPersonalLoading(false);
+        setAuthChecking(false);
       }
     },
-    [loadPersonalWorkspaceFromApi, navigate, user.email]
+    [loadBusinessWorkspacesFromApi, loadPersonalWorkspaceFromApi, navigate, user.email]
   );
 
   const signInDemo = useCallback(
     (name?: string, email?: string) => {
       setIsAuthenticated(true);
+      setAuthChecking(false);
       setPersonalDataSource('local-workspace');
       setPersonalWorkspaceId(null);
       financeApiClient.setActiveWorkspaceId(null);
-      const nextEmail = email?.trim() || user.email;
-      if (name || email) {
-        const nextName = name?.trim() || user.name;
-        setUser({
-          ...user,
-          name: nextName,
-          email: nextEmail,
-          initials: buildUserInitials(nextName),
-        });
-        const loaded = loadPersonalLedger(nextEmail);
-        setAccounts(loaded.accounts);
-        setPersonalCategories(loaded.categories);
-        setTransactions(loaded.transactions);
-        setRawBudgets(loaded.budgets);
-        setGoals(loaded.goals);
-        setAssetsLiabilities(loaded.assetsLiabilities);
-        setBills(loaded.bills);
-      }
+      const nextEmail = email?.trim() || DEMO_DATA_METADATA.user.email;
+      const nextName = name?.trim() || DEMO_DATA_METADATA.user.name;
+      setUser({
+        ...DEMO_DATA_METADATA.user,
+        name: nextName,
+        email: nextEmail,
+        initials: buildUserInitials(nextName),
+      });
+      const loaded = loadPersonalLedger(nextEmail);
+      const localBiz = loadBusinessWorkspaces(nextEmail);
+      setAccounts(loaded.accounts);
+      setPersonalCategories(loaded.categories);
+      setTransactions(loaded.transactions);
+      setRawBudgets(loaded.budgets);
+      setGoals(loaded.goals);
+      setAssetsLiabilities(loaded.assetsLiabilities);
+      setBills(loaded.bills);
+      setBusinesses(localBiz);
+      setActiveBusinessId(localBiz[0]?.id ?? '');
       // DEFAULT WORKSPACE RULE: Fresh login always opens Personal Finance Dashboard
       setActiveWorkspaceType('personal');
       toast.success('Signed in — Personal Finance workspace opened by default');
       navigate('/dashboard');
     },
-    [navigate, user]
+    [navigate]
   );
 
   const signOutDemo = useCallback(() => {
+    personalSyncEpochRef.current += 1;
+    businessSyncEpochRef.current += 1;
+    businessCategoryIdsRef.current = {};
     void financeApiClient.logout().catch(() => undefined);
     setIsAuthenticated(false);
+    setEmailVerified(false);
+    setUser(DEFAULT_USER_PROFILE);
     setPersonalWorkspaceId(null);
     financeApiClient.setActiveWorkspaceId(null);
+    setPersonalSyncError(null);
+    setBusinessSyncError(null);
     setAccounts([]);
     setTransactions([]);
     setRawBudgets([]);
     setGoals([]);
     setAssetsLiabilities([]);
     setBills([]);
+    setInvoices([]);
+    setNotifications([]);
     setPersonalCategories(DEFAULT_PERSONAL_CATEGORIES);
+    setBusinesses([]);
+    setActiveBusinessId('');
+    setAiMessages([
+      {
+        id: 'ai-welcome',
+        role: 'assistant',
+        timestamp: 'Now',
+        content:
+          'Welcome to your Personal Finance Assistant! Add accounts, transactions, budgets, or savings goals and ask me to analyze your real cash flow and net worth.',
+      },
+    ]);
     setActiveWorkspaceType('personal');
     setGlobalSearch('');
     toast.info('Signed out of FinTrack');
@@ -1557,7 +2283,7 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
           cash: 'CASH',
           credit: 'CREDIT_CARD',
           investment: 'INVESTMENT',
-          business: 'BUSINESS',
+          business: 'BUSINESS_CURRENT',
         };
         try {
           const res = await financeApiClient.updateAccount(
@@ -1668,12 +2394,34 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
     [accounts, personalDataSource, personalWorkspaceId]
   );
 
-  const restoreAccount = useCallback((accountId: string) => {
-    setAccounts((prev) =>
-      prev.map((a) => (a.id === accountId ? { ...a, archived: false } : a))
-    );
-    toast.success('Account restored to active accounts');
-  }, []);
+  const restoreAccount = useCallback(
+    async (accountId: string): Promise<boolean> => {
+      if (personalDataSource === 'mysql' && personalWorkspaceId) {
+        if (!isNumericDbId(accountId)) {
+          toast.error('Cannot restore an unsynchronized account. Please refresh and try again.');
+          return false;
+        }
+        try {
+          await financeApiClient.updateAccount(accountId, { isActive: true }, personalWorkspaceId);
+          setAccounts((prev) =>
+            prev.map((a) => (a.id === accountId ? { ...a, archived: false } : a))
+          );
+          toast.success('Account restored to active accounts');
+          return true;
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : 'Failed to restore account');
+          return false;
+        }
+      }
+
+      setAccounts((prev) =>
+        prev.map((a) => (a.id === accountId ? { ...a, archived: false } : a))
+      );
+      toast.success('Account restored to active accounts');
+      return true;
+    },
+    [personalDataSource, personalWorkspaceId]
+  );
 
   // =========================================================================
   // MODULE 2 & 3: CATEGORIES + INCOME & EXPENSES + TRANSACTION MANAGEMENT
@@ -2000,16 +2748,55 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
   );
 
   const addTransactionAttachment = useCallback(
-    (
+    async (
       transactionId: string,
       attachment: { fileName: string; mimeType: string; fileSizeBytes: number; storageUrl: string }
-    ) => {
-      const created: TransactionReceipt = {
-        id: `att-${Date.now()}`,
+    ): Promise<boolean> => {
+      const cleanPayload = {
         fileName: attachment.fileName.trim(),
         mimeType: attachment.mimeType,
         fileSizeBytes: attachment.fileSizeBytes,
         storageUrl: attachment.storageUrl.trim(),
+      };
+
+      if (personalDataSource === 'mysql' && personalWorkspaceId) {
+        if (!isNumericDbId(transactionId)) {
+          toast.error('Cannot attach receipt to an unsynchronized transaction.');
+          return false;
+        }
+        try {
+          const res = await financeApiClient.addTransactionAttachment(
+            transactionId,
+            cleanPayload,
+            personalWorkspaceId
+          );
+          const rawAtt = (res.data ?? {}) as Record<string, unknown>;
+          const created: TransactionReceipt = {
+            id: String(rawAtt.id ?? `att-${Date.now()}`),
+            fileName: String(rawAtt.fileName ?? cleanPayload.fileName),
+            mimeType: String(rawAtt.mimeType ?? cleanPayload.mimeType),
+            fileSizeBytes: Number(rawAtt.fileSizeBytes ?? cleanPayload.fileSizeBytes),
+            storageUrl: String(rawAtt.storageUrl ?? cleanPayload.storageUrl),
+            createdAt: String(rawAtt.createdAt ?? new Date().toISOString()),
+          };
+          setTransactions((prev) =>
+            prev.map((tx) =>
+              tx.id === transactionId
+                ? { ...tx, attachments: [...(tx.attachments ?? []), created] }
+                : tx
+            )
+          );
+          toast.success(`Attached receipt "${created.fileName}"`);
+          return true;
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : 'Failed to attach receipt');
+          return false;
+        }
+      }
+
+      const created: TransactionReceipt = {
+        id: `att-${Date.now()}`,
+        ...cleanPayload,
         createdAt: new Date().toISOString(),
       };
       setTransactions((prev) =>
@@ -2019,12 +2806,8 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
             : tx
         )
       );
-      if (personalDataSource === 'mysql' && personalWorkspaceId) {
-        void financeApiClient
-          .addTransactionAttachment(transactionId, attachment, personalWorkspaceId)
-          .catch((err) => toast.error(err instanceof Error ? err.message : 'Failed to attach receipt'));
-      }
       toast.success(`Attached receipt "${created.fileName}"`);
+      return true;
     },
     [personalDataSource, personalWorkspaceId]
   );
@@ -2034,104 +2817,234 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
   // =========================================================================
 
   const addBudget = useCallback(
-    (input: CreatePersonalBudgetInput) => {
+    async (input: CreatePersonalBudgetInput): Promise<boolean> => {
       const exists = rawBudgets.some(
         (b) =>
           b.category.toLowerCase() === input.category.toLowerCase() && b.month === input.month
       );
       if (exists) {
         toast.error(`A budget for "${input.category}" already exists for ${input.month}.`);
-        return;
+        return false;
+      }
+
+      const cleanLimit = roundMoney(input.monthlyLimit);
+      const alertPct = input.alertThresholdPct ?? 80;
+
+      if (personalDataSource === 'mysql' && personalWorkspaceId) {
+        const [yearStr, monthStr] = input.month.split('-');
+        const yearNum = Number(yearStr);
+        const monthNum = Number(monthStr);
+        const periodStart = `${input.month}-01`;
+        const periodEnd =
+          yearNum && monthNum
+            ? new Date(Date.UTC(yearNum, monthNum, 0)).toISOString().slice(0, 10)
+            : `${input.month}-28`;
+        const matchedCat = personalCategories.find(
+          (c) =>
+            c.name.toLowerCase() === input.category.trim().toLowerCase() &&
+            isNumericDbId(c.id)
+        );
+        try {
+          const res = await financeApiClient.createBudget(
+            {
+              categoryId: matchedCat?.id,
+              name: input.category.trim(),
+              scope: 'OPERATING',
+              scopeLabel: input.category.trim(),
+              periodType: 'MONTHLY',
+              periodStart,
+              periodEnd,
+              limitAmount: cleanLimit,
+              currencyCode: 'INR',
+              alertThresholdPct: alertPct,
+            },
+            personalWorkspaceId
+          );
+          if (!res.data || typeof res.data !== 'object') {
+            throw new Error('Budget creation did not return a database record.');
+          }
+          const raw = res.data as Record<string, unknown>;
+          const created = {
+            id: String(raw.id),
+            category: String((raw.category as { name?: string } | null)?.name || input.category),
+            month: String(raw.periodStart || periodStart).slice(0, 7),
+            monthlyLimit: Number(raw.limitAmount ?? cleanLimit),
+            alertThresholdPct: Number(raw.alertThresholdPct ?? alertPct),
+          };
+          setRawBudgets((prev) => [created, ...prev]);
+          toast.success(
+            `Created ${created.month} budget for ${created.category} (${formatINR(created.monthlyLimit)})`
+          );
+          return true;
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : 'Failed to create budget');
+          return false;
+        }
       }
 
       const created = {
         id: `bdg-${Date.now()}`,
         category: input.category,
         month: input.month,
-        monthlyLimit: roundMoney(input.monthlyLimit),
-        alertThresholdPct: input.alertThresholdPct ?? 80,
+        monthlyLimit: cleanLimit,
+        alertThresholdPct: alertPct,
       };
       setRawBudgets((prev) => [created, ...prev]);
       toast.success(
         `Created ${input.month} budget for ${input.category} (${formatINR(created.monthlyLimit)})`
       );
+      return true;
     },
-    [rawBudgets]
+    [personalCategories, personalDataSource, personalWorkspaceId, rawBudgets]
   );
 
   const editBudget = useCallback(
-    (budgetId: string, patch: { monthlyLimit: number; alertThresholdPct?: number }) => {
+    async (
+      budgetId: string,
+      patch: { monthlyLimit: number; alertThresholdPct?: number }
+    ): Promise<boolean> => {
+      const cleanLimit = roundMoney(patch.monthlyLimit);
+
+      if (personalDataSource === 'mysql' && personalWorkspaceId) {
+        if (!isNumericDbId(budgetId)) {
+          toast.error('Cannot update an unsynchronized budget. Please refresh and try again.');
+          return false;
+        }
+        try {
+          await financeApiClient.updateBudget(
+            budgetId,
+            { limitAmount: cleanLimit, alertThresholdPct: patch.alertThresholdPct },
+            personalWorkspaceId
+          );
+          setRawBudgets((prev) =>
+            prev.map((b) =>
+              b.id === budgetId
+                ? {
+                    ...b,
+                    monthlyLimit: cleanLimit,
+                    alertThresholdPct: patch.alertThresholdPct ?? b.alertThresholdPct ?? 80,
+                  }
+                : b
+            )
+          );
+          toast.success(`Updated monthly budget limit to ${formatINR(cleanLimit)}`);
+          return true;
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : 'Failed to update budget');
+          return false;
+        }
+      }
+
       setRawBudgets((prev) =>
         prev.map((b) =>
           b.id === budgetId
             ? {
                 ...b,
-                monthlyLimit: roundMoney(patch.monthlyLimit),
+                monthlyLimit: cleanLimit,
                 alertThresholdPct: patch.alertThresholdPct ?? b.alertThresholdPct ?? 80,
               }
             : b
         )
       );
-      if (personalDataSource === 'mysql' && personalWorkspaceId) {
-        void financeApiClient
-          .updateBudget(
-            budgetId,
-            { limitAmount: roundMoney(patch.monthlyLimit), alertThresholdPct: patch.alertThresholdPct },
-            personalWorkspaceId
-          )
-          .catch((err) => toast.error(err instanceof Error ? err.message : 'Failed to update budget'));
-      }
-      toast.success(`Updated monthly budget limit to ${formatINR(patch.monthlyLimit)}`);
+      toast.success(`Updated monthly budget limit to ${formatINR(cleanLimit)}`);
+      return true;
     },
     [personalDataSource, personalWorkspaceId]
   );
 
   const deleteBudget = useCallback(
-    (budgetId: string) => {
-      setRawBudgets((prev) => prev.filter((b) => b.id !== budgetId));
+    async (budgetId: string): Promise<boolean> => {
       if (personalDataSource === 'mysql' && personalWorkspaceId) {
-        void financeApiClient
-          .deleteBudget(budgetId, personalWorkspaceId)
-          .catch((err) => toast.error(err instanceof Error ? err.message : 'Failed to delete budget'));
+        if (!isNumericDbId(budgetId)) {
+          toast.error('Cannot delete an unsynchronized budget. Please refresh and try again.');
+          return false;
+        }
+        try {
+          await financeApiClient.deleteBudget(budgetId, personalWorkspaceId);
+          setRawBudgets((prev) => prev.filter((b) => b.id !== budgetId));
+          toast.success('Removed monthly budget');
+          return true;
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : 'Failed to delete budget');
+          return false;
+        }
       }
+
+      setRawBudgets((prev) => prev.filter((b) => b.id !== budgetId));
       toast.success('Removed monthly budget');
+      return true;
     },
     [personalDataSource, personalWorkspaceId]
   );
 
-  const updateBudgetLimit = useCallback((category: string, newLimit: number) => {
-    const currentMonth = new Date().toISOString().slice(0, 7);
-    setRawBudgets((prev) => {
-      const existing = prev.find(
+  const updateBudgetLimit = useCallback(
+    async (category: string, newLimit: number): Promise<boolean> => {
+      const currentMonth = new Date().toISOString().slice(0, 7);
+      const existing = rawBudgets.find(
         (b) => b.category.toLowerCase() === category.toLowerCase() && b.month === currentMonth
       );
       if (existing) {
-        return prev.map((b) =>
-          b.id === existing.id ? { ...b, monthlyLimit: roundMoney(newLimit) } : b
-        );
+        return editBudget(existing.id, { monthlyLimit: newLimit });
       }
-      return [
-        {
-          id: `bdg-${Date.now()}`,
-          category,
-          month: currentMonth,
-          monthlyLimit: roundMoney(newLimit),
-          alertThresholdPct: 80,
-        },
-        ...prev,
-      ];
-    });
-    toast.success(`Updated ${category} monthly budget to ${formatINR(newLimit)}`);
-  }, []);
+      return addBudget({
+        category: category as CreatePersonalBudgetInput['category'],
+        month: currentMonth,
+        monthlyLimit: newLimit,
+        alertThresholdPct: 80,
+      });
+    },
+    [addBudget, editBudget, rawBudgets]
+  );
 
   // =========================================================================
   // MODULE 5: SAVINGS GOALS
   // =========================================================================
 
   const addGoal = useCallback(
-    (input: CreateGoalInput) => {
+    async (input: CreateGoalInput): Promise<boolean> => {
       const target = roundMoney(input.targetAmount);
       const current = roundMoney(input.currentAmount);
+      const monthly = roundMoney(input.monthlyContribution);
+      const featured = goals.filter((g) => g.status !== 'archived').length === 0;
+
+      if (personalDataSource === 'mysql' && personalWorkspaceId) {
+        try {
+          const res = await financeApiClient.createGoal(
+            {
+              title: input.title.trim(),
+              category: input.category,
+              targetAmount: target,
+              currentAmount: current,
+              monthlyContribution: monthly,
+              targetDate: input.deadline,
+              featured,
+            },
+            personalWorkspaceId
+          );
+          if (!res.data || typeof res.data !== 'object') {
+            throw new Error('Goal creation did not return a database record.');
+          }
+          const raw = res.data as Record<string, unknown>;
+          const created: SavingsGoal = {
+            id: String(raw.id),
+            title: String(raw.title ?? input.title.trim()),
+            targetAmount: Number(raw.targetAmount ?? target),
+            currentAmount: Number(raw.currentAmount ?? current),
+            deadline: String(raw.targetDate ?? input.deadline).slice(0, 10),
+            category: String(raw.category ?? input.category) as SavingsGoal['category'],
+            monthlyContribution: Number(raw.monthlyContribution ?? monthly),
+            status: String(raw.status || (current >= target ? 'COMPLETED' : 'ACTIVE')).toLowerCase() as SavingsGoal['status'],
+            featured: Boolean(raw.featured ?? featured),
+          };
+          setGoals((prev) => [...prev, created]);
+          toast.success(`Savings goal "${created.title}" created`);
+          return true;
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : 'Failed to create goal');
+          return false;
+        }
+      }
+
       const next: SavingsGoal = {
         id: `goal-${Date.now()}`,
         title: input.title.trim(),
@@ -2139,79 +3052,110 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
         currentAmount: current,
         deadline: input.deadline,
         category: input.category,
-        monthlyContribution: roundMoney(input.monthlyContribution),
+        monthlyContribution: monthly,
         status: current >= target ? 'completed' : 'active',
-        featured: goals.filter((g) => g.status !== 'archived').length === 0,
+        featured,
       };
       setGoals((prev) => [...prev, next]);
-
-      if (personalDataSource === 'mysql' && personalWorkspaceId) {
-        void financeApiClient
-          .createGoal(
-            {
-              title: next.title,
-              category: next.category,
-              targetAmount: next.targetAmount,
-              currentAmount: next.currentAmount,
-              monthlyContribution: next.monthlyContribution,
-              targetDate: next.deadline,
-              featured: Boolean(next.featured),
-            },
-            personalWorkspaceId
-          )
-          .catch((err) => toast.error(err instanceof Error ? err.message : 'Failed to create goal'));
-      }
-
       toast.success(`Savings goal "${next.title}" created`);
+      return true;
     },
     [goals, personalDataSource, personalWorkspaceId]
   );
 
   const editGoal = useCallback(
-    (
+    async (
       goalId: string,
       patch: { title: string; targetAmount: number; deadline: string; monthlyContribution: number }
-    ) => {
+    ): Promise<boolean> => {
+      const cleanTitle = patch.title.trim();
+      const cleanTarget = roundMoney(patch.targetAmount);
+      const cleanMonthly = roundMoney(patch.monthlyContribution);
+
+      if (personalDataSource === 'mysql' && personalWorkspaceId) {
+        if (!isNumericDbId(goalId)) {
+          toast.error('Cannot update an unsynchronized goal.');
+          return false;
+        }
+        try {
+          await financeApiClient.updateGoal(
+            goalId,
+            {
+              title: cleanTitle,
+              targetAmount: cleanTarget,
+              targetDate: patch.deadline,
+              monthlyContribution: cleanMonthly,
+            },
+            personalWorkspaceId
+          );
+          setGoals((prev) =>
+            prev.map((g) =>
+              g.id === goalId
+                ? {
+                    ...g,
+                    title: cleanTitle,
+                    targetAmount: cleanTarget,
+                    deadline: patch.deadline,
+                    monthlyContribution: cleanMonthly,
+                  }
+                : g
+            )
+          );
+          toast.success(`Updated savings goal "${cleanTitle}"`);
+          return true;
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : 'Failed to update goal');
+          return false;
+        }
+      }
+
       setGoals((prev) =>
         prev.map((g) =>
           g.id === goalId
             ? {
                 ...g,
-                title: patch.title.trim(),
-                targetAmount: roundMoney(patch.targetAmount),
+                title: cleanTitle,
+                targetAmount: cleanTarget,
                 deadline: patch.deadline,
-                monthlyContribution: roundMoney(patch.monthlyContribution),
+                monthlyContribution: cleanMonthly,
               }
             : g
         )
       );
-      if (personalDataSource === 'mysql' && personalWorkspaceId) {
-        void financeApiClient
-          .updateGoal(
-            goalId,
-            {
-              title: patch.title.trim(),
-              targetAmount: roundMoney(patch.targetAmount),
-              targetDate: patch.deadline,
-              monthlyContribution: roundMoney(patch.monthlyContribution),
-            },
-            personalWorkspaceId
-          )
-          .catch((err) => toast.error(err instanceof Error ? err.message : 'Failed to update goal'));
-      }
-      toast.success(`Updated savings goal "${patch.title.trim()}"`);
+      toast.success(`Updated savings goal "${cleanTitle}"`);
+      return true;
     },
     [personalDataSource, personalWorkspaceId]
   );
 
   const contributeToGoal = useCallback(
-    (goalId: string, amount: number, fromAccountId?: string) => {
+    async (goalId: string, amount: number, fromAccountId?: string): Promise<boolean> => {
       const cleanAmount = roundMoney(amount);
       const targetGoal = goals.find((g) => g.id === goalId);
-      if (!targetGoal) return;
+      if (!targetGoal) return false;
       if (targetGoal.status === 'archived') {
         toast.error('Cannot contribute to an archived goal.');
-        return;
+        return false;
+      }
+
+      if (personalDataSource === 'mysql' && personalWorkspaceId) {
+        if (!isNumericDbId(goalId) || (fromAccountId && !isNumericDbId(fromAccountId))) {
+          toast.error('Goal or funding account is not synchronized with the database.');
+          return false;
+        }
+        try {
+          await financeApiClient.contributeGoal(
+            goalId,
+            { amount: cleanAmount, fromAccountId },
+            personalWorkspaceId
+          );
+          await loadPersonalWorkspaceFromApi(personalWorkspaceId);
+          toast.success(`Recorded ${formatINR(cleanAmount)} contribution toward "${targetGoal.title}"`);
+          return true;
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : 'Failed to record contribution');
+          return false;
+        }
       }
 
       setGoals((prev) =>
@@ -2236,47 +3180,72 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
         );
       }
 
-      if (personalDataSource === 'mysql' && personalWorkspaceId) {
-        void financeApiClient
-          .contributeGoal(goalId, { amount: cleanAmount, fromAccountId }, personalWorkspaceId)
-          .catch((err) => toast.error(err instanceof Error ? err.message : 'Failed to record contribution'));
-      }
-
       toast.success(`Recorded ${formatINR(cleanAmount)} contribution toward "${targetGoal.title}"`);
+      return true;
     },
-    [goals, personalDataSource, personalWorkspaceId]
+    [goals, loadPersonalWorkspaceFromApi, personalDataSource, personalWorkspaceId]
   );
 
   const completeGoal = useCallback(
-    (goalId: string) => {
+    async (goalId: string): Promise<boolean> => {
       const target = goals.find((g) => g.id === goalId);
-      if (!target) return;
+      if (!target) return false;
+
+      if (personalDataSource === 'mysql' && personalWorkspaceId) {
+        if (!isNumericDbId(goalId)) {
+          toast.error('Cannot complete an unsynchronized goal.');
+          return false;
+        }
+        try {
+          await financeApiClient.completeGoal(goalId, personalWorkspaceId);
+          setGoals((prev) =>
+            prev.map((g) => (g.id === goalId ? { ...g, status: 'completed' } : g))
+          );
+          toast.success(`Marked "${target.title}" as completed`);
+          return true;
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : 'Failed to complete goal');
+          return false;
+        }
+      }
+
       setGoals((prev) =>
         prev.map((g) => (g.id === goalId ? { ...g, status: 'completed' } : g))
       );
-      if (personalDataSource === 'mysql' && personalWorkspaceId) {
-        void financeApiClient
-          .completeGoal(goalId, personalWorkspaceId)
-          .catch((err) => toast.error(err instanceof Error ? err.message : 'Failed to complete goal'));
-      }
       toast.success(`Marked "${target.title}" as completed`);
+      return true;
     },
     [goals, personalDataSource, personalWorkspaceId]
   );
 
   const archiveGoal = useCallback(
-    (goalId: string) => {
+    async (goalId: string): Promise<boolean> => {
       const target = goals.find((g) => g.id === goalId);
-      if (!target) return;
+      if (!target) return false;
+
+      if (personalDataSource === 'mysql' && personalWorkspaceId) {
+        if (!isNumericDbId(goalId)) {
+          toast.error('Cannot archive an unsynchronized goal.');
+          return false;
+        }
+        try {
+          await financeApiClient.archiveGoal(goalId, personalWorkspaceId);
+          setGoals((prev) =>
+            prev.map((g) => (g.id === goalId ? { ...g, status: 'archived', featured: false } : g))
+          );
+          toast.success(`Archived savings goal "${target.title}"`);
+          return true;
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : 'Failed to archive goal');
+          return false;
+        }
+      }
+
       setGoals((prev) =>
         prev.map((g) => (g.id === goalId ? { ...g, status: 'archived', featured: false } : g))
       );
-      if (personalDataSource === 'mysql' && personalWorkspaceId) {
-        void financeApiClient
-          .archiveGoal(goalId, personalWorkspaceId)
-          .catch((err) => toast.error(err instanceof Error ? err.message : 'Failed to archive goal'));
-      }
       toast.success(`Archived savings goal "${target.title}"`);
+      return true;
     },
     [goals, personalDataSource, personalWorkspaceId]
   );
@@ -2286,43 +3255,68 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
   // =========================================================================
 
   const addAsset = useCallback(
-    (input: CreatePersonalAssetInput) => {
+    async (input: CreatePersonalAssetInput): Promise<boolean> => {
+      const cleanName = input.name.trim();
+      const cleanValue = roundMoney(input.value);
+      const cleanNotes = input.notes?.trim() || undefined;
+
+      if (personalDataSource === 'mysql' && personalWorkspaceId) {
+        try {
+          const res = await financeApiClient.createAsset(
+            {
+              name: cleanName,
+              assetType: 'OTHER',
+              currentValue: cleanValue,
+              liquidity: input.liquidity,
+              valuationDate: input.valuationDate,
+              notes: cleanNotes,
+            },
+            personalWorkspaceId
+          );
+          if (!res.data || typeof res.data !== 'object') {
+            throw new Error('Asset creation did not return a database record.');
+          }
+          const raw = res.data as Record<string, unknown>;
+          const created: AssetLiabilityItem = {
+            id: String(raw.id),
+            name: String(raw.name ?? cleanName),
+            kind: 'asset',
+            subCategory: String(raw.assetType ?? input.subCategory.trim()),
+            value: Number(raw.currentValue ?? cleanValue),
+            liquidity: String(raw.liquidity ?? input.liquidity) as 'High' | 'Medium' | 'Low',
+            valuationDate: String(raw.valuationDate ?? input.valuationDate).slice(0, 10),
+            notes: raw.notes ? String(raw.notes) : cleanNotes,
+            changePercent: 0,
+          };
+          setAssetsLiabilities((prev) => [created, ...prev]);
+          toast.success(`Added asset "${created.name}" (${formatINR(created.value)})`);
+          return true;
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : 'Failed to save asset');
+          return false;
+        }
+      }
+
       const created: AssetLiabilityItem = {
         id: `asset-${Date.now()}`,
-        name: input.name.trim(),
+        name: cleanName,
         kind: 'asset',
         subCategory: input.subCategory.trim(),
-        value: roundMoney(input.value),
+        value: cleanValue,
         liquidity: input.liquidity,
         valuationDate: input.valuationDate,
-        notes: input.notes?.trim() || undefined,
+        notes: cleanNotes,
         changePercent: 0,
       };
       setAssetsLiabilities((prev) => [created, ...prev]);
-
-      if (personalDataSource === 'mysql' && personalWorkspaceId) {
-        void financeApiClient
-          .createAsset(
-            {
-              name: created.name,
-              assetType: 'OTHER',
-              currentValue: created.value,
-              liquidity: created.liquidity,
-              valuationDate: created.valuationDate,
-              notes: created.notes,
-            },
-            personalWorkspaceId
-          )
-          .catch((err) => toast.error(err instanceof Error ? err.message : 'Failed to sync asset'));
-      }
-
       toast.success(`Added asset "${created.name}" (${formatINR(created.value)})`);
+      return true;
     },
     [personalDataSource, personalWorkspaceId]
   );
 
   const updateAssetValuation = useCallback(
-    (
+    async (
       assetId: string,
       patch: {
         name?: string;
@@ -2331,14 +3325,55 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
         liquidity?: 'High' | 'Medium' | 'Low';
         notes?: string;
       }
-    ) => {
+    ): Promise<boolean> => {
+      const cleanVal = roundMoney(patch.value);
+
+      if (personalDataSource === 'mysql' && personalWorkspaceId) {
+        if (!isNumericDbId(assetId)) {
+          toast.error('Cannot update an unsynchronized asset.');
+          return false;
+        }
+        try {
+          await financeApiClient.updateAsset(
+            assetId,
+            {
+              name: patch.name?.trim(),
+              currentValue: cleanVal,
+              valuationDate: patch.valuationDate,
+              liquidity: patch.liquidity,
+              notes: patch.notes !== undefined ? patch.notes.trim() || null : undefined,
+            },
+            personalWorkspaceId
+          );
+          setAssetsLiabilities((prev) =>
+            prev.map((item) =>
+              item.id === assetId
+                ? {
+                    ...item,
+                    name: patch.name?.trim() || item.name,
+                    value: cleanVal,
+                    valuationDate: patch.valuationDate,
+                    liquidity: patch.liquidity ?? item.liquidity,
+                    notes: patch.notes !== undefined ? patch.notes.trim() || undefined : item.notes,
+                  }
+                : item
+            )
+          );
+          toast.success(`Updated valuation to ${formatINR(cleanVal)}`);
+          return true;
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : 'Failed to update asset valuation');
+          return false;
+        }
+      }
+
       setAssetsLiabilities((prev) =>
         prev.map((item) =>
           item.id === assetId
             ? {
                 ...item,
                 name: patch.name?.trim() || item.name,
-                value: roundMoney(patch.value),
+                value: cleanVal,
                 valuationDate: patch.valuationDate,
                 liquidity: patch.liquidity ?? item.liquidity,
                 notes: patch.notes !== undefined ? patch.notes.trim() || undefined : item.notes,
@@ -2346,82 +3381,110 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
             : item
         )
       );
-      if (personalDataSource === 'mysql' && personalWorkspaceId) {
-        void financeApiClient
-          .updateAsset(
-            assetId,
-            {
-              name: patch.name?.trim(),
-              currentValue: roundMoney(patch.value),
-              valuationDate: patch.valuationDate,
-              liquidity: patch.liquidity,
-              notes: patch.notes?.trim(),
-            },
-            personalWorkspaceId
-          )
-          .catch((err) => toast.error(err instanceof Error ? err.message : 'Failed to update asset valuation'));
-      }
-      toast.success(`Updated valuation to ${formatINR(patch.value)}`);
+      toast.success(`Updated valuation to ${formatINR(cleanVal)}`);
+      return true;
     },
     [personalDataSource, personalWorkspaceId]
   );
 
   const deleteAsset = useCallback(
-    (assetId: string) => {
-      setAssetsLiabilities((prev) => prev.filter((item) => item.id !== assetId));
+    async (assetId: string): Promise<boolean> => {
       if (personalDataSource === 'mysql' && personalWorkspaceId) {
-        void financeApiClient
-          .deleteAsset(assetId, personalWorkspaceId)
-          .catch((err) => toast.error(err instanceof Error ? err.message : 'Failed to delete asset'));
+        if (!isNumericDbId(assetId)) {
+          toast.error('Cannot delete an unsynchronized asset.');
+          return false;
+        }
+        try {
+          await financeApiClient.deleteAsset(assetId, personalWorkspaceId);
+          setAssetsLiabilities((prev) => prev.filter((item) => item.id !== assetId));
+          toast.success('Removed asset from balance sheet');
+          return true;
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : 'Failed to delete asset');
+          return false;
+        }
       }
+
+      setAssetsLiabilities((prev) => prev.filter((item) => item.id !== assetId));
       toast.success('Removed asset from balance sheet');
+      return true;
     },
     [personalDataSource, personalWorkspaceId]
   );
 
   const addLiability = useCallback(
-    (input: CreatePersonalLiabilityInput) => {
+    async (input: CreatePersonalLiabilityInput): Promise<boolean> => {
+      const cleanName = input.name.trim();
+      const cleanOutstanding = roundMoney(input.outstandingAmount);
+      const cleanPrincipal = roundMoney(input.principalAmount);
+      const cleanLender = input.lenderName?.trim() || undefined;
+      const cleanNotes = input.notes?.trim() || undefined;
+
+      if (personalDataSource === 'mysql' && personalWorkspaceId) {
+        try {
+          const res = await financeApiClient.createLiability(
+            {
+              name: cleanName,
+              liabilityType: 'LOAN',
+              principalAmount: cleanPrincipal > 0 ? cleanPrincipal : Math.max(cleanOutstanding, 1),
+              outstandingBalance: cleanOutstanding,
+              interestRate: input.interestRate,
+              lenderName: cleanLender,
+              dueDate: input.dueDate || undefined,
+              notes: cleanNotes,
+            },
+            personalWorkspaceId
+          );
+          if (!res.data || typeof res.data !== 'object') {
+            throw new Error('Liability creation did not return a database record.');
+          }
+          const raw = res.data as Record<string, unknown>;
+          const created: AssetLiabilityItem = {
+            id: String(raw.id),
+            name: String(raw.name ?? cleanName),
+            kind: 'liability',
+            subCategory: String(raw.liabilityType ?? input.subCategory.trim()),
+            value: Number(raw.outstandingBalance ?? cleanOutstanding),
+            principalAmount: Number(raw.principalAmount ?? cleanPrincipal),
+            interestRate: raw.interestRate !== null && raw.interestRate !== undefined ? Number(raw.interestRate) : input.interestRate,
+            lenderName: raw.lenderName ? String(raw.lenderName) : cleanLender,
+            dueDate: raw.dueDate ? String(raw.dueDate).slice(0, 10) : input.dueDate,
+            notes: raw.notes ? String(raw.notes) : cleanNotes,
+            liquidity: 'Low',
+            changePercent: 0,
+          };
+          setAssetsLiabilities((prev) => [created, ...prev]);
+          toast.success(`Added liability "${created.name}" (${formatINR(created.value)})`);
+          return true;
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : 'Failed to save liability');
+          return false;
+        }
+      }
+
       const created: AssetLiabilityItem = {
         id: `liab-${Date.now()}`,
-        name: input.name.trim(),
+        name: cleanName,
         kind: 'liability',
         subCategory: input.subCategory.trim(),
-        value: roundMoney(input.outstandingAmount),
-        principalAmount: roundMoney(input.principalAmount),
+        value: cleanOutstanding,
+        principalAmount: cleanPrincipal,
         interestRate: input.interestRate,
-        lenderName: input.lenderName?.trim() || undefined,
+        lenderName: cleanLender,
         dueDate: input.dueDate,
-        notes: input.notes?.trim() || undefined,
+        notes: cleanNotes,
         liquidity: 'Low',
         changePercent: 0,
       };
       setAssetsLiabilities((prev) => [created, ...prev]);
-
-      if (personalDataSource === 'mysql' && personalWorkspaceId) {
-        void financeApiClient
-          .createLiability(
-            {
-              name: created.name,
-              liabilityType: 'LOAN',
-              principalAmount: created.principalAmount ?? created.value,
-              outstandingBalance: created.value,
-              interestRate: created.interestRate,
-              lenderName: created.lenderName,
-              dueDate: created.dueDate,
-              notes: created.notes,
-            },
-            personalWorkspaceId
-          )
-          .catch((err) => toast.error(err instanceof Error ? err.message : 'Failed to sync liability'));
-      }
-
       toast.success(`Added liability "${created.name}" (${formatINR(created.value)})`);
+      return true;
     },
     [personalDataSource, personalWorkspaceId]
   );
 
   const updateLiabilityBalance = useCallback(
-    (
+    async (
       liabilityId: string,
       patch: {
         name?: string;
@@ -2430,14 +3493,55 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
         dueDate?: string;
         notes?: string;
       }
-    ) => {
+    ): Promise<boolean> => {
+      const cleanOutstanding = roundMoney(patch.outstandingAmount);
+
+      if (personalDataSource === 'mysql' && personalWorkspaceId) {
+        if (!isNumericDbId(liabilityId)) {
+          toast.error('Cannot update an unsynchronized liability.');
+          return false;
+        }
+        try {
+          await financeApiClient.updateLiability(
+            liabilityId,
+            {
+              name: patch.name?.trim(),
+              outstandingBalance: cleanOutstanding,
+              interestRate: patch.interestRate,
+              dueDate: patch.dueDate || undefined,
+              notes: patch.notes !== undefined ? patch.notes.trim() || null : undefined,
+            },
+            personalWorkspaceId
+          );
+          setAssetsLiabilities((prev) =>
+            prev.map((item) =>
+              item.id === liabilityId
+                ? {
+                    ...item,
+                    name: patch.name?.trim() || item.name,
+                    value: cleanOutstanding,
+                    interestRate: patch.interestRate ?? item.interestRate,
+                    dueDate: patch.dueDate ?? item.dueDate,
+                    notes: patch.notes !== undefined ? patch.notes.trim() || undefined : item.notes,
+                  }
+                : item
+            )
+          );
+          toast.success(`Updated outstanding amount to ${formatINR(cleanOutstanding)}`);
+          return true;
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : 'Failed to update liability');
+          return false;
+        }
+      }
+
       setAssetsLiabilities((prev) =>
         prev.map((item) =>
           item.id === liabilityId
             ? {
                 ...item,
                 name: patch.name?.trim() || item.name,
-                value: roundMoney(patch.outstandingAmount),
+                value: cleanOutstanding,
                 interestRate: patch.interestRate ?? item.interestRate,
                 dueDate: patch.dueDate ?? item.dueDate,
                 notes: patch.notes !== undefined ? patch.notes.trim() || undefined : item.notes,
@@ -2445,35 +3549,33 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
             : item
         )
       );
-      if (personalDataSource === 'mysql' && personalWorkspaceId) {
-        void financeApiClient
-          .updateLiability(
-            liabilityId,
-            {
-              name: patch.name?.trim(),
-              outstandingBalance: roundMoney(patch.outstandingAmount),
-              interestRate: patch.interestRate,
-              dueDate: patch.dueDate,
-              notes: patch.notes?.trim(),
-            },
-            personalWorkspaceId
-          )
-          .catch((err) => toast.error(err instanceof Error ? err.message : 'Failed to update liability'));
-      }
-      toast.success(`Updated outstanding amount to ${formatINR(patch.outstandingAmount)}`);
+      toast.success(`Updated outstanding amount to ${formatINR(cleanOutstanding)}`);
+      return true;
     },
     [personalDataSource, personalWorkspaceId]
   );
 
   const deleteLiability = useCallback(
-    (liabilityId: string) => {
-      setAssetsLiabilities((prev) => prev.filter((item) => item.id !== liabilityId));
+    async (liabilityId: string): Promise<boolean> => {
       if (personalDataSource === 'mysql' && personalWorkspaceId) {
-        void financeApiClient
-          .deleteLiability(liabilityId, personalWorkspaceId)
-          .catch((err) => toast.error(err instanceof Error ? err.message : 'Failed to delete liability'));
+        if (!isNumericDbId(liabilityId)) {
+          toast.error('Cannot delete an unsynchronized liability.');
+          return false;
+        }
+        try {
+          await financeApiClient.deleteLiability(liabilityId, personalWorkspaceId);
+          setAssetsLiabilities((prev) => prev.filter((item) => item.id !== liabilityId));
+          toast.success('Removed liability from balance sheet');
+          return true;
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : 'Failed to delete liability');
+          return false;
+        }
       }
+
+      setAssetsLiabilities((prev) => prev.filter((item) => item.id !== liabilityId));
       toast.success('Removed liability from balance sheet');
+      return true;
     },
     [personalDataSource, personalWorkspaceId]
   );
@@ -2483,47 +3585,83 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
   // =========================================================================
 
   const addBill = useCallback(
-    (input: CreatePersonalBillInput) => {
+    async (input: CreatePersonalBillInput): Promise<boolean> => {
+      const cleanTitle = input.title.trim();
+      const cleanProvider = input.provider.trim();
+      const cleanAmount = roundMoney(input.amount);
+      const cleanNotes = input.notes?.trim() || undefined;
       const meta = computeBillDueMeta(input.dueDate, 'upcoming');
+
+      if (personalDataSource === 'mysql' && personalWorkspaceId) {
+        const recurrenceUpper = (input.recurrence ?? 'monthly').toUpperCase();
+        const apiRecurrence =
+          recurrenceUpper === 'ONCE' ||
+          recurrenceUpper === 'MONTHLY' ||
+          recurrenceUpper === 'QUARTERLY' ||
+          recurrenceUpper === 'YEARLY'
+            ? recurrenceUpper
+            : 'MONTHLY';
+        try {
+          const res = await financeApiClient.createBill(
+            {
+              title: cleanTitle,
+              providerName: cleanProvider,
+              amount: cleanAmount,
+              dueDate: input.dueDate,
+              recurrence: apiRecurrence,
+              autopay: input.autopay,
+              notes: cleanNotes,
+            },
+            personalWorkspaceId
+          );
+          if (!res.data || typeof res.data !== 'object') {
+            throw new Error('Bill creation did not return a database record.');
+          }
+          const raw = res.data as Record<string, unknown>;
+          const created: BillReminder = {
+            id: String(raw.id),
+            title: String(raw.title ?? cleanTitle),
+            provider: String(raw.providerName ?? cleanProvider),
+            category: input.category,
+            amount: Number(raw.amount ?? cleanAmount),
+            dueDate: String(raw.dueDate ?? input.dueDate).slice(0, 10),
+            dueLabel: meta.dueLabel,
+            status: meta.status,
+            recurrence: input.recurrence,
+            autopay: Boolean(raw.autopay ?? input.autopay),
+            notes: raw.notes ? String(raw.notes) : cleanNotes,
+          };
+          setBills((prev) => [created, ...prev]);
+          toast.success(`Added personal bill "${created.title}" (${formatINR(created.amount)})`);
+          return true;
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : 'Failed to save bill');
+          return false;
+        }
+      }
+
       const created: BillReminder = {
         id: `bill-${Date.now()}`,
-        title: input.title.trim(),
-        provider: input.provider.trim(),
+        title: cleanTitle,
+        provider: cleanProvider,
         category: input.category,
-        amount: roundMoney(input.amount),
+        amount: cleanAmount,
         dueDate: input.dueDate,
         dueLabel: meta.dueLabel,
         status: meta.status,
         recurrence: input.recurrence,
         autopay: input.autopay,
-        notes: input.notes?.trim() || undefined,
+        notes: cleanNotes,
       };
       setBills((prev) => [created, ...prev]);
-
-      if (personalDataSource === 'mysql' && personalWorkspaceId) {
-        void financeApiClient
-          .createBill(
-            {
-              title: created.title,
-              providerName: created.provider,
-              amount: created.amount,
-              dueDate: created.dueDate,
-              recurrence: (created.recurrence ?? 'monthly').toUpperCase(),
-              autopay: created.autopay,
-              notes: created.notes,
-            },
-            personalWorkspaceId
-          )
-          .catch((err) => toast.error(err instanceof Error ? err.message : 'Failed to sync bill'));
-      }
-
       toast.success(`Added personal bill "${created.title}" (${formatINR(created.amount)})`);
+      return true;
     },
     [personalDataSource, personalWorkspaceId]
   );
 
   const editBill = useCallback(
-    (
+    async (
       billId: string,
       patch: {
         title: string;
@@ -2533,57 +3671,124 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
         autopay: boolean;
         notes?: string;
       }
-    ) => {
+    ): Promise<boolean> => {
+      const existing = bills.find((b) => b.id === billId);
+      if (!existing) return false;
+      const cleanTitle = patch.title.trim();
+      const cleanProvider = patch.provider.trim();
+      const cleanNotes = patch.notes?.trim() || undefined;
+
+      if (personalDataSource === 'mysql' && personalWorkspaceId) {
+        if (!isNumericDbId(billId)) {
+          toast.error('Cannot update an unsynchronized bill.');
+          return false;
+        }
+        try {
+          const payload: Record<string, unknown> = {
+            title: cleanTitle,
+            providerName: cleanProvider,
+            autopay: patch.autopay,
+            notes: cleanNotes ?? null,
+          };
+          if (existing.status !== 'paid') {
+            payload.amount = roundMoney(patch.amount);
+            payload.dueDate = patch.dueDate;
+          }
+          await financeApiClient.updateBill(billId, payload, personalWorkspaceId);
+          setBills((prev) =>
+            prev.map((b) => {
+              if (b.id !== billId) return b;
+              const nextDue = b.status === 'paid' ? b.dueDate : patch.dueDate;
+              const meta = computeBillDueMeta(nextDue, b.status);
+              return {
+                ...b,
+                title: cleanTitle,
+                provider: cleanProvider,
+                amount: b.status === 'paid' ? b.amount : roundMoney(patch.amount),
+                dueDate: nextDue,
+                dueLabel: meta.dueLabel,
+                status: meta.status,
+                autopay: patch.autopay,
+                notes: cleanNotes,
+              };
+            })
+          );
+          toast.success(`Updated bill "${cleanTitle}"`);
+          return true;
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : 'Failed to update bill');
+          return false;
+        }
+      }
+
       setBills((prev) =>
         prev.map((b) => {
           if (b.id !== billId) return b;
-          const meta = computeBillDueMeta(patch.dueDate, b.status);
+          const nextDue = b.status === 'paid' ? b.dueDate : patch.dueDate;
+          const meta = computeBillDueMeta(nextDue, b.status);
           return {
             ...b,
-            title: patch.title.trim(),
-            provider: patch.provider.trim(),
+            title: cleanTitle,
+            provider: cleanProvider,
             amount: b.status === 'paid' ? b.amount : roundMoney(patch.amount),
-            dueDate: b.status === 'paid' ? b.dueDate : patch.dueDate,
+            dueDate: nextDue,
             dueLabel: meta.dueLabel,
             status: meta.status,
             autopay: patch.autopay,
-            notes: patch.notes?.trim() || undefined,
+            notes: cleanNotes,
           };
         })
       );
-      toast.success(`Updated bill "${patch.title.trim()}"`);
+      toast.success(`Updated bill "${cleanTitle}"`);
+      return true;
     },
-    []
+    [bills, personalDataSource, personalWorkspaceId]
   );
 
   const deleteBill = useCallback(
-    (billId: string) => {
+    async (billId: string): Promise<boolean> => {
       const target = bills.find((b) => b.id === billId);
-      if (!target) return;
+      if (!target) return false;
       if (target.status === 'paid') {
         toast.error('Paid bills cannot be deleted.');
-        return;
+        return false;
       }
-      setBills((prev) => prev.filter((b) => b.id !== billId));
+
       if (personalDataSource === 'mysql' && personalWorkspaceId) {
-        void financeApiClient
-          .deleteBill(billId, personalWorkspaceId)
-          .catch((err) => toast.error(err instanceof Error ? err.message : 'Failed to delete bill'));
+        if (!isNumericDbId(billId)) {
+          toast.error('Cannot delete an unsynchronized bill.');
+          return false;
+        }
+        try {
+          await financeApiClient.deleteBill(billId, personalWorkspaceId);
+          setBills((prev) => prev.filter((b) => b.id !== billId));
+          toast.success(`Removed unpaid bill "${target.title}"`);
+          return true;
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : 'Failed to delete bill');
+          return false;
+        }
       }
+
+      setBills((prev) => prev.filter((b) => b.id !== billId));
       toast.success(`Removed unpaid bill "${target.title}"`);
+      return true;
     },
     [bills, personalDataSource, personalWorkspaceId]
   );
 
   const markBillPaid = useCallback(
-    (billId: string, options?: { accountId?: string; paymentMethod?: string }) => {
+    async (
+      billId: string,
+      options?: { accountId?: string; paymentMethod?: string }
+    ): Promise<boolean> => {
       const bill = bills.find((b) => b.id === billId);
-      if (!bill) return;
+      if (!bill) return false;
 
       // Strict duplicate payment guard
       if (bill.status === 'paid' || bill.paidAt) {
         toast.error('Duplicate payment blocked: this bill has already been paid.');
-        return;
+        return false;
       }
 
       const activePersonalAccounts = accounts.filter(
@@ -2592,8 +3797,36 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
       const selectedAccount =
         activePersonalAccounts.find((a) => a.id === options?.accountId) ??
         activePersonalAccounts[0];
-
       const todayIso = new Date().toISOString().slice(0, 10);
+
+      if (personalDataSource === 'mysql' && personalWorkspaceId) {
+        if (!isNumericDbId(billId)) {
+          toast.error('Cannot pay an unsynchronized bill.');
+          return false;
+        }
+        if (!selectedAccount || !isNumericDbId(selectedAccount.id)) {
+          toast.error('Please create or select an active Personal bank/cash account to pay this bill.');
+          return false;
+        }
+        try {
+          await financeApiClient.payBill(
+            billId,
+            {
+              accountId: selectedAccount.id,
+              paymentMethod: options?.paymentMethod ?? 'BANK_TRANSFER',
+              paymentDate: todayIso,
+            },
+            personalWorkspaceId
+          );
+          await loadPersonalWorkspaceFromApi(personalWorkspaceId);
+          toast.success(`Paid "${bill.title}" (${formatINR(bill.amount)})`);
+          return true;
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : 'Failed to pay bill');
+          return false;
+        }
+      }
+
       const paidAt = new Date().toISOString();
 
       setBills((prev) =>
@@ -2638,34 +3871,54 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
         );
       }
 
-      if (personalDataSource === 'mysql' && personalWorkspaceId && selectedAccount) {
-        void financeApiClient
-          .payBill(
-            billId,
-            {
-              accountId: selectedAccount.id,
-              paymentMethod: options?.paymentMethod ?? 'BANK_TRANSFER',
-              paymentDate: todayIso,
-            },
-            personalWorkspaceId
-          )
-          .catch((err) => toast.error(err instanceof Error ? err.message : 'Failed to sync bill payment'));
-      }
-
       toast.success(`Paid "${bill.title}" (${formatINR(bill.amount)})`);
+      return true;
     },
-    [accounts, bills, personalDataSource, personalWorkspaceId]
+    [accounts, bills, loadPersonalWorkspaceFromApi, personalDataSource, personalWorkspaceId]
   );
 
-  const toggleBillAutopay = useCallback((billId: string) => {
-    setBills((prev) =>
-      prev.map((b) => (b.id === billId ? { ...b, autopay: !b.autopay } : b))
-    );
-  }, []);
+  const toggleBillAutopay = useCallback(
+    async (billId: string): Promise<boolean> => {
+      const target = bills.find((b) => b.id === billId);
+      if (!target) return false;
+      const nextAutopay = !target.autopay;
+
+      if (personalDataSource === 'mysql' && personalWorkspaceId) {
+        if (!isNumericDbId(billId)) {
+          toast.error('Cannot update autopay on an unsynchronized bill.');
+          return false;
+        }
+        try {
+          await financeApiClient.updateBill(
+            billId,
+            { autopay: nextAutopay },
+            personalWorkspaceId
+          );
+          setBills((prev) =>
+            prev.map((b) => (b.id === billId ? { ...b, autopay: nextAutopay } : b))
+          );
+          toast.success(
+            `Autopay ${nextAutopay ? 'enabled' : 'disabled'} for "${target.title}"`
+          );
+          return true;
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : 'Failed to toggle bill autopay');
+          return false;
+        }
+      }
+
+      setBills((prev) =>
+        prev.map((b) => (b.id === billId ? { ...b, autopay: nextAutopay } : b))
+      );
+      return true;
+    },
+    [bills, personalDataSource, personalWorkspaceId]
+  );
 
   const applySuggestedBudgetAction = useCallback(
-    (messageId: string, action: SuggestedBudgetAction) => {
-      updateBudgetLimit(action.category, action.newLimit);
+    async (messageId: string, action: SuggestedBudgetAction): Promise<boolean> => {
+      const ok = await updateBudgetLimit(action.category, action.newLimit);
+      if (!ok) return false;
       setAiMessages((prev) =>
         prev.map((msg) =>
           msg.id === messageId && msg.action
@@ -2673,12 +3926,13 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
             : msg
         )
       );
+      return true;
     },
     [updateBudgetLimit]
   );
 
   const sendAiPrompt = useCallback(
-    (prompt: string) => {
+    async (prompt: string): Promise<void> => {
       const clean = prompt.trim();
       if (!clean) return;
 
@@ -2691,6 +3945,131 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
           minute: '2-digit',
         }),
       };
+
+      if (personalDataSource === 'mysql' && personalWorkspaceId) {
+        setAiMessages((prev) => [...prev, userMsg]);
+        setAiSending(true);
+        try {
+          const context: PersonalAiContextPayload = {
+            scope: 'personal',
+            workspaceId: personalWorkspaceId,
+            workspaceName: 'Personal Finance',
+            currency: 'INR',
+            accounts: accounts
+              .filter((a) => !a.archived)
+              .map((a) => ({
+                id: a.id,
+                name: a.name,
+                accountType: a.accountType,
+                balance: a.balance,
+              })),
+            transactions: transactions
+              .filter((t) => t.status !== 'archived')
+              .slice(0, 500)
+              .map((t) => ({
+                id: t.id,
+                date: t.date,
+                amount: t.amount,
+                type: t.isInternalTransfer ? 'transfer' : t.type,
+                category: t.category,
+                merchant: t.merchant,
+                description: t.description,
+                isInternalTransfer: t.isInternalTransfer,
+              })),
+            budgets: budgets.map((b) => ({
+              id: b.id,
+              category: b.category,
+              limitAmount: b.monthlyLimit,
+              spentAmount: b.spent,
+              previousSpent: b.previousMonthSpent,
+            })),
+            goals: goals
+              .filter((g) => g.status !== 'archived')
+              .map((g) => ({
+                id: g.id,
+                title: g.title,
+                targetAmount: g.targetAmount,
+                currentAmount: g.currentAmount,
+                monthlyContribution: g.monthlyContribution,
+                deadline: g.deadline,
+              })),
+            assets: assetsLiabilities
+              .filter((i) => i.kind === 'asset')
+              .map((a) => ({
+                name: a.name,
+                value: a.value,
+                category: a.subCategory,
+              })),
+            liabilities: assetsLiabilities
+              .filter((i) => i.kind === 'liability')
+              .map((l) => ({
+                name: l.name,
+                balance: l.value,
+                category: l.subCategory,
+              })),
+            upcomingBills: enrichedBills.slice(0, 100).map((b) => ({
+              id: b.id,
+              title: b.title,
+              amount: b.amount,
+              dueDate: b.dueDate,
+              status: b.status,
+            })),
+          };
+
+          const history = aiMessages
+            .filter((m) => m.id !== 'ai-welcome')
+            .slice(-10)
+            .map((m) => ({ role: m.role, content: m.content }));
+
+          const res = await aiApiClient.sendChat({
+            message: clean,
+            history,
+            context,
+          });
+
+          const replyMsg: AiChatMessage = {
+            id: `ai-${Date.now()}`,
+            role: 'assistant',
+            content: res.reply,
+            timestamp: new Date().toLocaleTimeString('en-IN', {
+              hour: '2-digit',
+              minute: '2-digit',
+            }),
+            action: res.proposedAction
+              ? {
+                  id: `ai-act-${Date.now()}`,
+                  title: `Apply ${res.proposedAction.category} limit (${formatINR(res.proposedAction.proposedLimit)})`,
+                  impactLabel: `Sets ${res.proposedAction.category} monthly cap`,
+                  category: res.proposedAction.category as SpendingCategory,
+                  newLimit: res.proposedAction.proposedLimit,
+                  applied: false,
+                }
+              : undefined,
+          };
+          setAiMessages((prev) => [...prev, replyMsg]);
+        } catch (err) {
+          const msg =
+            err instanceof Error
+              ? err.message
+              : 'AI Finance Assistant could not process your request right now.';
+          toast.error(msg);
+          setAiMessages((prev) => [
+            ...prev,
+            {
+              id: `ai-err-${Date.now()}`,
+              role: 'assistant',
+              content: `Unable to analyze live workspace right now: ${msg}`,
+              timestamp: new Date().toLocaleTimeString('en-IN', {
+                hour: '2-digit',
+                minute: '2-digit',
+              }),
+            },
+          ]);
+        } finally {
+          setAiSending(false);
+        }
+        return;
+      }
 
       const reply = generateAiFinanceReply(clean, {
         netWorth,
@@ -2706,11 +4085,16 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
       setAiMessages((prev) => [...prev, userMsg, reply]);
     },
     [
-      enrichedBills,
+      accounts,
+      aiMessages,
+      assetsLiabilities,
       budgets,
+      enrichedBills,
       financialHealth,
       goals,
       netWorth,
+      personalDataSource,
+      personalWorkspaceId,
       spendingSlices,
       totalPersonalExpenses,
       transactions,
@@ -2734,7 +4118,7 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
   // =========================================================================
 
   const updateCompanyProfile = useCallback(
-    (patch: {
+    async (patch: {
       name: string;
       legalName?: string;
       businessType?: BusinessEntityType;
@@ -2748,7 +4132,35 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
       website?: string;
       currency?: BusinessCurrency;
       fiscalYearStartMonth?: number;
-    }) => {
+    }): Promise<boolean> => {
+      const bizWsId = activeBusiness.id;
+      if (personalDataSource === 'mysql' && isNumericDbId(bizWsId)) {
+        try {
+          await financeApiClient.updateBusiness(bizWsId, {
+            displayName: patch.name.trim() || undefined,
+            legalName: patch.legalName?.trim() || patch.name.trim() || undefined,
+            businessType: patch.businessType,
+            industry: patch.industry.trim() || undefined,
+            taxId: patch.gstin.trim() || undefined,
+            addressLine1: patch.address !== undefined ? patch.address.trim() : undefined,
+            city: patch.city !== undefined ? patch.city.trim() : undefined,
+            country: patch.country !== undefined ? patch.country.trim() : undefined,
+            contactEmail:
+              patch.contactEmail !== undefined && patch.contactEmail.trim()
+                ? patch.contactEmail.trim()
+                : undefined,
+            contactPhone: patch.contactPhone !== undefined ? patch.contactPhone.trim() : undefined,
+            website:
+              patch.website !== undefined && patch.website.trim() ? patch.website.trim() : undefined,
+            baseCurrency: patch.currency,
+            fiscalYearStartMonth: patch.fiscalYearStartMonth,
+          });
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : 'Failed to save business profile');
+          return false;
+        }
+      }
+
       updateActiveBusiness((company) => ({
         ...company,
         name: patch.name.trim() || company.name,
@@ -2768,19 +4180,55 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
         fiscalYearStartMonth: patch.fiscalYearStartMonth ?? company.fiscalYearStartMonth,
       }));
       toast.success('Business profile saved');
+      return true;
     },
-    [updateActiveBusiness]
+    [activeBusiness.id, personalDataSource, updateActiveBusiness]
   );
 
   const addBusinessAccount = useCallback(
-    (input: {
+    async (input: {
       name: string;
       bankName: string;
       accountType: BusinessAccount['accountType'];
       maskedNumber?: string;
       openingBalance: number;
-    }) => {
+    }): Promise<boolean> => {
+      const cleanName = input.name.trim();
+      const cleanBank = input.bankName.trim();
+      const cleanMasked =
+        input.maskedNumber?.trim() || (input.accountType === 'cash' ? 'CASH' : '••••');
       const cleanBal = roundBizMoney(Math.max(0, input.openingBalance));
+      const bizWsId = activeBusiness.id;
+
+      if (personalDataSource === 'mysql' && isNumericDbId(bizWsId)) {
+        try {
+          const res = await financeApiClient.createAccount(
+            {
+              name: cleanName,
+              institution: cleanBank,
+              accountType: toApiBusinessAccountType(input.accountType),
+              maskedNumber: cleanMasked,
+              currencyCode: activeBusiness.currency,
+              openingBalance: cleanBal,
+            },
+            bizWsId
+          );
+          if (!res.data || typeof res.data !== 'object') {
+            throw new Error('Business account creation did not return a database record.');
+          }
+          const persisted = mapApiBusinessAccount(res.data as Record<string, unknown>, bizWsId);
+          updateActiveBusiness((company) => ({
+            ...company,
+            accounts: [...company.accounts, persisted],
+          }));
+          toast.success(`Added business account "${persisted.name}"`);
+          return true;
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : 'Failed to create business account');
+          return false;
+        }
+      }
+
       updateActiveBusiness((company) => ({
         ...company,
         accounts: [
@@ -2788,11 +4236,10 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
           {
             id: `bacc-${Date.now()}`,
             companyId: company.id,
-            name: input.name.trim(),
-            bankName: input.bankName.trim(),
+            name: cleanName,
+            bankName: cleanBank,
             accountType: input.accountType,
-            maskedNumber:
-              input.maskedNumber?.trim() || (input.accountType === 'cash' ? 'CASH' : '••••'),
+            maskedNumber: cleanMasked,
             balance: cleanBal,
             openingBalance: cleanBal,
             changePercent: 0,
@@ -2800,13 +4247,14 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
           },
         ],
       }));
-      toast.success(`Added business account "${input.name.trim()}"`);
+      toast.success(`Added business account "${cleanName}"`);
+      return true;
     },
-    [updateActiveBusiness]
+    [activeBusiness.currency, activeBusiness.id, personalDataSource, updateActiveBusiness]
   );
 
   const updateBusinessAccount = useCallback(
-    (
+    async (
       accountId: string,
       patch: {
         name: string;
@@ -2814,12 +4262,36 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
         accountType: BusinessAccount['accountType'];
         maskedNumber?: string;
       }
-    ) => {
+    ): Promise<boolean> => {
+      const nextName = patch.name.trim();
+      const bizWsId = activeBusiness.id;
+
+      if (personalDataSource === 'mysql' && isNumericDbId(bizWsId)) {
+        if (!isNumericDbId(accountId)) {
+          toast.error('Cannot update an unsynchronized business account.');
+          return false;
+        }
+        try {
+          await financeApiClient.updateAccount(
+            accountId,
+            {
+              name: nextName,
+              institution: patch.bankName.trim(),
+              accountType: toApiBusinessAccountType(patch.accountType),
+              maskedNumber: patch.maskedNumber?.trim(),
+            },
+            bizWsId
+          );
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : 'Failed to update business account');
+          return false;
+        }
+      }
+
       updateActiveBusiness((company) => {
         const target = company.accounts.find((a) => a.id === accountId);
         if (!target) return company;
         const oldName = target.name;
-        const nextName = patch.name.trim();
         return {
           ...company,
           accounts: company.accounts.map((a) =>
@@ -2843,13 +4315,28 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
               : company.transactions,
         };
       });
-      toast.success(`Updated account "${patch.name.trim()}"`);
+      toast.success(`Updated account "${nextName}"`);
+      return true;
     },
-    [updateActiveBusiness]
+    [activeBusiness.id, personalDataSource, updateActiveBusiness]
   );
 
   const archiveBusinessAccount = useCallback(
-    (accountId: string) => {
+    async (accountId: string): Promise<boolean> => {
+      const bizWsId = activeBusiness.id;
+      if (personalDataSource === 'mysql' && isNumericDbId(bizWsId)) {
+        if (!isNumericDbId(accountId)) {
+          toast.error('Cannot archive an unsynchronized business account.');
+          return false;
+        }
+        try {
+          await financeApiClient.archiveAccount(accountId, bizWsId);
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : 'Failed to archive business account');
+          return false;
+        }
+      }
+
       updateActiveBusiness((company) => ({
         ...company,
         accounts: company.accounts.map((a) =>
@@ -2857,12 +4344,27 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
         ),
       }));
       toast.success('Business account archived');
+      return true;
     },
-    [updateActiveBusiness]
+    [activeBusiness.id, personalDataSource, updateActiveBusiness]
   );
 
   const restoreBusinessAccount = useCallback(
-    (accountId: string) => {
+    async (accountId: string): Promise<boolean> => {
+      const bizWsId = activeBusiness.id;
+      if (personalDataSource === 'mysql' && isNumericDbId(bizWsId)) {
+        if (!isNumericDbId(accountId)) {
+          toast.error('Cannot restore an unsynchronized business account.');
+          return false;
+        }
+        try {
+          await financeApiClient.updateAccount(accountId, { isActive: true }, bizWsId);
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : 'Failed to restore business account');
+          return false;
+        }
+      }
+
       updateActiveBusiness((company) => ({
         ...company,
         accounts: company.accounts.map((a) =>
@@ -2870,14 +4372,36 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
         ),
       }));
       toast.success('Business account restored');
+      return true;
     },
-    [updateActiveBusiness]
+    [activeBusiness.id, personalDataSource, updateActiveBusiness]
   );
 
   const addBusinessCategory = useCallback(
-    (name: string, kind: 'income' | 'expense') => {
+    async (name: string, kind: 'income' | 'expense'): Promise<boolean> => {
       const clean = name.trim();
-      if (clean.length < 2) return;
+      if (clean.length < 2) return false;
+      const bizWsId = activeBusiness.id;
+
+      if (personalDataSource === 'mysql' && isNumericDbId(bizWsId)) {
+        try {
+          const apiKind = kind === 'income' ? 'INCOME' : 'EXPENSE';
+          const res = await financeApiClient.createCategory(
+            { name: clean, kind: apiKind },
+            bizWsId
+          );
+          if (res.data && typeof res.data === 'object') {
+            const raw = res.data as Record<string, unknown>;
+            const wsCats = businessCategoryIdsRef.current[bizWsId] ?? {};
+            wsCats[`${apiKind}:${clean.toLowerCase()}`] = String(raw.id);
+            businessCategoryIdsRef.current[bizWsId] = wsCats;
+          }
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : 'Failed to create business category');
+          return false;
+        }
+      }
+
       updateActiveBusiness((company) => {
         if (kind === 'income') {
           if (company.customIncomeCategories.some((c) => c.toLowerCase() === clean.toLowerCase())) {
@@ -2897,15 +4421,69 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
         };
       });
       toast.success(`Added ${kind} category "${clean}"`);
+      return true;
     },
-    [updateActiveBusiness]
+    [activeBusiness.id, personalDataSource, updateActiveBusiness]
   );
 
   const addBusinessTransaction = useCallback(
-    (input: CreateBusinessTransactionInput) => {
+    async (input: CreateBusinessTransactionInput): Promise<boolean> => {
       const cleanAmt = roundBizMoney(input.amount);
+      const bizWsId = activeBusiness.id;
+      const matchedAccount = activeBusiness.accounts.find(
+        (a) => !a.archived && a.name === input.accountName
+      );
+
+      if (personalDataSource === 'mysql' && isNumericDbId(bizWsId)) {
+        if (!matchedAccount || !isNumericDbId(matchedAccount.id)) {
+          toast.error('Please select an active Business bank/cash account before saving.');
+          return false;
+        }
+        const apiKind = input.type === 'income' ? 'INCOME' : 'EXPENSE';
+        const catId =
+          businessCategoryIdsRef.current[bizWsId]?.[
+            `${apiKind}:${input.category.trim().toLowerCase()}`
+          ];
+        const attachmentsPayload =
+          input.receiptName && input.receiptUrl && !input.receiptUrl.startsWith('data:')
+            ? [
+                {
+                  fileName: input.receiptName.trim(),
+                  mimeType: input.receiptUrl.endsWith('.pdf') ? 'application/pdf' : 'image/jpeg',
+                  fileSizeBytes: 98_400,
+                  storageUrl: input.receiptUrl.trim(),
+                },
+              ]
+            : undefined;
+        try {
+          await financeApiClient.createTransaction(
+            {
+              accountId: matchedAccount.id,
+              categoryId: catId && isNumericDbId(catId) ? catId : undefined,
+              type: apiKind,
+              amount: cleanAmt,
+              currencyCode: activeBusiness.currency,
+              transactionDate: input.date,
+              description: input.description.trim(),
+              counterparty: input.counterparty.trim(),
+              notes: input.notes?.trim() || undefined,
+              attachments: attachmentsPayload,
+            },
+            bizWsId
+          );
+          await loadBusinessWorkspacesFromApi();
+          toast.success(
+            `Recorded ${input.type === 'income' ? 'revenue' : 'expense'}: ${input.description} (${formatBusinessCurrency(cleanAmt, activeBusiness.currency)})`
+          );
+          return true;
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : 'Failed to record business transaction');
+          return false;
+        }
+      }
+
       updateActiveBusiness((company) => {
-        const matchedAccount = company.accounts.find(
+        const localAccount = company.accounts.find(
           (a) => !a.archived && a.name === input.accountName
         );
         const attachments: BusinessAttachment[] =
@@ -2932,8 +4510,8 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
           category: input.category.trim(),
           amount: cleanAmt,
           type: input.type,
-          accountId: matchedAccount?.id,
-          accountName: matchedAccount?.name ?? input.accountName,
+          accountId: localAccount?.id,
+          accountName: localAccount?.name ?? input.accountName,
           isInternalTransfer: false,
           status: 'cleared',
           notes: input.notes?.trim() || undefined,
@@ -2970,34 +4548,72 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
       toast.success(
         `Recorded ${input.type === 'income' ? 'revenue' : 'expense'}: ${input.description} (${formatBusinessCurrency(cleanAmt, activeBusiness.currency)})`
       );
+      return true;
     },
-    [activeBusiness.currency, updateActiveBusiness]
+    [
+      activeBusiness.accounts,
+      activeBusiness.currency,
+      activeBusiness.id,
+      loadBusinessWorkspacesFromApi,
+      personalDataSource,
+      updateActiveBusiness,
+    ]
   );
 
   const addBusinessTransfer = useCallback(
-    (input: {
+    async (input: {
       fromAccountId: string;
       toAccountId: string;
       amount: number;
       date: string;
       notes?: string;
-    }) => {
+    }): Promise<boolean> => {
       if (input.fromAccountId === input.toAccountId) {
         toast.error('Source and destination accounts must be different.');
-        return;
+        return false;
       }
       const cleanAmt = roundBizMoney(input.amount);
       if (cleanAmt <= 0) {
         toast.error('Transfer amount must be greater than zero.');
-        return;
+        return false;
       }
-      let transferLabel = '';
-      updateActiveBusiness((company) => {
-        const fromAcc = company.accounts.find((a) => a.id === input.fromAccountId && !a.archived);
-        const toAcc = company.accounts.find((a) => a.id === input.toAccountId && !a.archived);
-        if (!fromAcc || !toAcc) return company;
-        transferLabel = `${fromAcc.name} → ${toAcc.name}`;
+      const fromAcc = activeBusiness.accounts.find((a) => a.id === input.fromAccountId && !a.archived);
+      const toAcc = activeBusiness.accounts.find((a) => a.id === input.toAccountId && !a.archived);
+      if (!fromAcc || !toAcc) {
+        toast.error('Please select two active business accounts.');
+        return false;
+      }
+      const transferLabel = `${fromAcc.name} → ${toAcc.name}`;
+      const bizWsId = activeBusiness.id;
 
+      if (personalDataSource === 'mysql' && isNumericDbId(bizWsId)) {
+        if (!isNumericDbId(fromAcc.id) || !isNumericDbId(toAcc.id)) {
+          toast.error('Cannot transfer between unsynchronized accounts.');
+          return false;
+        }
+        try {
+          await financeApiClient.createTransfer(
+            {
+              fromAccountId: fromAcc.id,
+              toAccountId: toAcc.id,
+              amount: cleanAmt,
+              transferDate: input.date,
+              notes: input.notes?.trim() || undefined,
+            },
+            bizWsId
+          );
+          await loadBusinessWorkspacesFromApi();
+          toast.success(
+            `Transferred ${formatBusinessCurrency(cleanAmt, activeBusiness.currency)} (${transferLabel}) — excluded from P&L`
+          );
+          return true;
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : 'Failed to record internal transfer');
+          return false;
+        }
+      }
+
+      updateActiveBusiness((company) => {
         const transferTx: BusinessTransaction = {
           id: `btr-${Date.now()}`,
           companyId: company.id,
@@ -3031,17 +4647,70 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
         };
       });
 
-      if (transferLabel) {
-        toast.success(
-          `Transferred ${formatBusinessCurrency(cleanAmt, activeBusiness.currency)} (${transferLabel}) — excluded from P&L`
-        );
-      }
+      toast.success(
+        `Transferred ${formatBusinessCurrency(cleanAmt, activeBusiness.currency)} (${transferLabel}) — excluded from P&L`
+      );
+      return true;
     },
-    [activeBusiness.currency, updateActiveBusiness]
+    [
+      activeBusiness.accounts,
+      activeBusiness.currency,
+      activeBusiness.id,
+      loadBusinessWorkspacesFromApi,
+      personalDataSource,
+      updateActiveBusiness,
+    ]
   );
 
   const addBusinessTransactionAttachment = useCallback(
-    (txId: string, attachment: Omit<BusinessAttachment, 'id' | 'uploadedAt'>) => {
+    async (
+      txId: string,
+      attachment: Omit<BusinessAttachment, 'id' | 'uploadedAt'>
+    ): Promise<boolean> => {
+      const bizWsId = activeBusiness.id;
+      const cleanPayload = {
+        fileName: attachment.fileName.trim(),
+        mimeType: attachment.mimeType,
+        fileSizeBytes: attachment.fileSizeBytes,
+        storageUrl: attachment.storageUrl.trim(),
+      };
+
+      if (personalDataSource === 'mysql' && isNumericDbId(bizWsId)) {
+        if (!isNumericDbId(txId)) {
+          toast.error('Cannot attach receipt to an unsynchronized transaction.');
+          return false;
+        }
+        try {
+          const res = await financeApiClient.addTransactionAttachment(
+            txId,
+            cleanPayload,
+            bizWsId
+          );
+          const rawAtt = (res.data ?? {}) as Record<string, unknown>;
+          const created: BusinessAttachment = {
+            id: String(rawAtt.id ?? `batt-${Date.now()}`),
+            fileName: String(rawAtt.fileName ?? cleanPayload.fileName),
+            mimeType: String(rawAtt.mimeType ?? cleanPayload.mimeType),
+            fileSizeBytes: Number(rawAtt.fileSizeBytes ?? cleanPayload.fileSizeBytes),
+            storageUrl: String(rawAtt.storageUrl ?? cleanPayload.storageUrl),
+            uploadedAt: String(rawAtt.createdAt ?? new Date().toISOString()).slice(0, 10),
+          };
+          updateActiveBusiness((company) => ({
+            ...company,
+            transactions: company.transactions.map((tx) =>
+              tx.id === txId
+                ? { ...tx, attachments: [...(tx.attachments ?? []), created] }
+                : tx
+            ),
+          }));
+          toast.success(`Attached receipt "${created.fileName}"`);
+          return true;
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : 'Failed to attach receipt');
+          return false;
+        }
+      }
+
       updateActiveBusiness((company) => ({
         ...company,
         transactions: company.transactions.map((tx) =>
@@ -3051,7 +4720,7 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
                 attachments: [
                   ...(tx.attachments ?? []),
                   {
-                    ...attachment,
+                    ...cleanPayload,
                     id: `batt-${Date.now()}`,
                     uploadedAt: new Date().toISOString().slice(0, 10),
                   },
@@ -3060,13 +4729,31 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
             : tx
         ),
       }));
-      toast.success(`Attached receipt "${attachment.fileName}"`);
+      toast.success(`Attached receipt "${cleanPayload.fileName}"`);
+      return true;
     },
-    [updateActiveBusiness]
+    [activeBusiness.id, personalDataSource, updateActiveBusiness]
   );
 
   const deleteBusinessTransaction = useCallback(
-    (txId: string) => {
+    async (txId: string): Promise<boolean> => {
+      const bizWsId = activeBusiness.id;
+      if (personalDataSource === 'mysql' && isNumericDbId(bizWsId)) {
+        if (!isNumericDbId(txId)) {
+          toast.error('Cannot archive an unsynchronized business transaction.');
+          return false;
+        }
+        try {
+          await financeApiClient.archiveTransaction(txId, bizWsId);
+          await loadBusinessWorkspacesFromApi();
+          toast.success('Archived business transaction & reversed account balance');
+          return true;
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : 'Failed to archive business transaction');
+          return false;
+        }
+      }
+
       updateActiveBusiness((company) => {
         const target = company.transactions.find((t) => t.id === txId);
         if (!target) return company;
@@ -3095,12 +4782,13 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
         };
       });
       toast.success('Removed business transaction & reconciled account balance');
+      return true;
     },
-    [updateActiveBusiness]
+    [activeBusiness.id, loadBusinessWorkspacesFromApi, personalDataSource, updateActiveBusiness]
   );
 
   const addBusinessParty = useCallback(
-    (input: {
+    async (input: {
       name: string;
       organization: string;
       email: string;
@@ -3109,45 +4797,136 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
       paymentTermsDays?: number;
       role: 'customer' | 'vendor';
       gstin: string;
-    }) => {
+    }): Promise<boolean> => {
+      const bizWsId = activeBusiness.id;
+      const cleanName = input.name.trim();
+      const cleanOrg = input.organization.trim() || cleanName;
+      const cleanEmail = input.email.trim();
+      const cleanGstin = input.gstin.trim();
+
+      if (personalDataSource === 'mysql' && isNumericDbId(bizWsId)) {
+        try {
+          const payload =
+            input.role === 'customer'
+              ? {
+                  name: cleanName,
+                  companyName: cleanOrg,
+                  email: cleanEmail || undefined,
+                  phone: input.phone?.trim() || undefined,
+                  taxId: cleanGstin && cleanGstin !== 'Unregistered' ? cleanGstin : undefined,
+                  billingAddress: input.address?.trim() || undefined,
+                  currencyCode: activeBusiness.currency,
+                }
+              : {
+                  name: cleanName,
+                  companyName: cleanOrg,
+                  email: cleanEmail || undefined,
+                  phone: input.phone?.trim() || undefined,
+                  taxId: cleanGstin && cleanGstin !== 'Unregistered' ? cleanGstin : undefined,
+                  paymentTermsDays: input.paymentTermsDays ?? 30,
+                  currencyCode: activeBusiness.currency,
+                };
+          const res =
+            input.role === 'customer'
+              ? await financeApiClient.createCustomer(payload, bizWsId)
+              : await financeApiClient.createVendor(payload, bizWsId);
+          if (!res.data || typeof res.data !== 'object') {
+            throw new Error('Contact creation did not return a database record.');
+          }
+          const persisted = mapApiBusinessParty(
+            res.data as Record<string, unknown>,
+            input.role,
+            bizWsId
+          );
+          updateActiveBusiness((company) => ({
+            ...company,
+            parties: [persisted, ...company.parties],
+          }));
+          toast.success(`Added ${input.role} "${persisted.organization || persisted.name}"`);
+          return true;
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : `Failed to create ${input.role}`);
+          return false;
+        }
+      }
+
       updateActiveBusiness((company) => ({
         ...company,
         parties: [
           {
             id: `bp-${Date.now()}`,
             companyId: company.id,
-            name: input.name.trim(),
-            organization: input.organization.trim() || input.name.trim(),
-            email: input.email.trim(),
+            name: cleanName,
+            organization: cleanOrg,
+            email: cleanEmail,
             phone: input.phone?.trim() || undefined,
             address: input.address?.trim() || undefined,
             paymentTermsDays: input.paymentTermsDays ?? (input.role === 'vendor' ? 30 : undefined),
             role: input.role,
-            gstin: input.gstin.trim() || 'Unregistered',
+            gstin: cleanGstin || 'Unregistered',
             volume: 0,
             status: 'active',
           },
           ...company.parties,
         ],
       }));
-      toast.success(`Added ${input.role === 'customer' ? 'customer' : 'vendor'} "${input.organization || input.name}"`);
+      toast.success(`Added ${input.role === 'customer' ? 'customer' : 'vendor'} "${cleanOrg}"`);
+      return true;
     },
-    [updateActiveBusiness]
+    [activeBusiness.currency, activeBusiness.id, personalDataSource, updateActiveBusiness]
   );
 
   const updateBusinessParty = useCallback(
-    (partyId: string, patch: Partial<Omit<BusinessParty, 'id' | 'companyId'>>) => {
+    async (
+      partyId: string,
+      patch: Partial<Omit<BusinessParty, 'id' | 'companyId'>>
+    ): Promise<boolean> => {
+      const bizWsId = activeBusiness.id;
+      const existing = activeBusiness.parties.find((p) => p.id === partyId);
+      if (!existing) return false;
+
+      if (personalDataSource === 'mysql' && isNumericDbId(bizWsId)) {
+        if (!isNumericDbId(partyId)) {
+          toast.error('Cannot update an unsynchronized contact.');
+          return false;
+        }
+        try {
+          const payload: Record<string, unknown> = {
+            name: patch.name?.trim(),
+            companyName: patch.organization?.trim(),
+            email: patch.email?.trim() || undefined,
+            phone: patch.phone?.trim() || undefined,
+            taxId:
+              patch.gstin && patch.gstin.trim() !== 'Unregistered'
+                ? patch.gstin.trim()
+                : undefined,
+            isActive: patch.status ? patch.status === 'active' : undefined,
+          };
+          if (existing.role === 'customer') {
+            payload.billingAddress = patch.address?.trim() || undefined;
+            await financeApiClient.updateCustomer(partyId, payload, bizWsId);
+          } else {
+            payload.paymentTermsDays = patch.paymentTermsDays;
+            await financeApiClient.updateVendor(partyId, payload, bizWsId);
+          }
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : 'Failed to update contact');
+          return false;
+        }
+      }
+
       updateActiveBusiness((company) => ({
         ...company,
         parties: company.parties.map((p) => (p.id === partyId ? { ...p, ...patch } : p)),
       }));
       toast.success('Contact details updated');
+      return true;
     },
-    [updateActiveBusiness]
+    [activeBusiness.id, activeBusiness.parties, personalDataSource, updateActiveBusiness]
   );
 
   const addBusinessProduct = useCallback(
-    (input: {
+    async (input: {
       sku: string;
       name: string;
       description?: string;
@@ -3155,18 +4934,60 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
       unitPrice: number;
       gstRate: number;
       active?: boolean;
-    }) => {
+    }): Promise<boolean> => {
+      const bizWsId = activeBusiness.id;
+      const cleanSku = input.sku.trim().toUpperCase();
+      const cleanName = input.name.trim();
+      const cleanPrice = roundBizMoney(input.unitPrice);
+
+      if (personalDataSource === 'mysql' && isNumericDbId(bizWsId)) {
+        const apiItemType =
+          input.type === 'Product'
+            ? 'PRODUCT'
+            : input.type === 'SaaS'
+              ? 'SUBSCRIPTION'
+              : 'SERVICE';
+        try {
+          const res = await financeApiClient.createProduct(
+            {
+              sku: cleanSku,
+              name: cleanName,
+              description: input.description?.trim() || undefined,
+              itemType: apiItemType,
+              unitPrice: cleanPrice,
+              taxRatePct: input.gstRate,
+              currencyCode: activeBusiness.currency,
+              isActive: input.active ?? true,
+            },
+            bizWsId
+          );
+          if (!res.data || typeof res.data !== 'object') {
+            throw new Error('Product creation did not return a database record.');
+          }
+          const persisted = mapApiBusinessProduct(res.data as Record<string, unknown>, bizWsId);
+          updateActiveBusiness((company) => ({
+            ...company,
+            products: [persisted, ...company.products],
+          }));
+          toast.success(`Added ${input.type.toLowerCase()} "${persisted.name}"`);
+          return true;
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : 'Failed to create catalog item');
+          return false;
+        }
+      }
+
       updateActiveBusiness((company) => ({
         ...company,
         products: [
           {
             id: `prod-${Date.now()}`,
             companyId: company.id,
-            sku: input.sku.trim().toUpperCase(),
-            name: input.name.trim(),
+            sku: cleanSku,
+            name: cleanName,
             description: input.description?.trim() || undefined,
             type: input.type,
-            unitPrice: roundBizMoney(input.unitPrice),
+            unitPrice: cleanPrice,
             monthlyUnits: 0,
             gstRate: input.gstRate,
             active: input.active ?? true,
@@ -3174,36 +4995,93 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
           ...company.products,
         ],
       }));
-      toast.success(`Added ${input.type.toLowerCase()} "${input.name.trim()}"`);
+      toast.success(`Added ${input.type.toLowerCase()} "${cleanName}"`);
+      return true;
     },
-    [updateActiveBusiness]
+    [activeBusiness.currency, activeBusiness.id, personalDataSource, updateActiveBusiness]
   );
 
   const updateBusinessProduct = useCallback(
-    (productId: string, patch: Partial<Omit<BusinessProduct, 'id' | 'companyId'>>) => {
+    async (
+      productId: string,
+      patch: Partial<Omit<BusinessProduct, 'id' | 'companyId'>>
+    ): Promise<boolean> => {
+      const bizWsId = activeBusiness.id;
+      if (personalDataSource === 'mysql' && isNumericDbId(bizWsId)) {
+        if (!isNumericDbId(productId)) {
+          toast.error('Cannot update an unsynchronized catalog item.');
+          return false;
+        }
+        try {
+          await financeApiClient.updateProduct(
+            productId,
+            {
+              sku: patch.sku?.trim().toUpperCase(),
+              name: patch.name?.trim(),
+              description: patch.description?.trim(),
+              itemType:
+                patch.type === 'Product'
+                  ? 'PRODUCT'
+                  : patch.type === 'SaaS'
+                    ? 'SUBSCRIPTION'
+                    : patch.type === 'Service'
+                      ? 'SERVICE'
+                      : undefined,
+              unitPrice: patch.unitPrice !== undefined ? roundBizMoney(patch.unitPrice) : undefined,
+              taxRatePct: patch.gstRate,
+              isActive: patch.active,
+            },
+            bizWsId
+          );
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : 'Failed to update catalog item');
+          return false;
+        }
+      }
+
       updateActiveBusiness((company) => ({
         ...company,
         products: company.products.map((p) => (p.id === productId ? { ...p, ...patch } : p)),
       }));
       toast.success('Catalog item updated');
+      return true;
     },
-    [updateActiveBusiness]
+    [activeBusiness.id, personalDataSource, updateActiveBusiness]
   );
 
   const toggleBusinessProductActive = useCallback(
-    (productId: string) => {
+    async (productId: string): Promise<boolean> => {
+      const target = activeBusiness.products.find((p) => p.id === productId);
+      if (!target) return false;
+      const nextActive = !target.active;
+      const bizWsId = activeBusiness.id;
+
+      if (personalDataSource === 'mysql' && isNumericDbId(bizWsId)) {
+        if (!isNumericDbId(productId)) {
+          toast.error('Cannot update an unsynchronized catalog item.');
+          return false;
+        }
+        try {
+          await financeApiClient.updateProduct(productId, { isActive: nextActive }, bizWsId);
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : 'Failed to toggle catalog status');
+          return false;
+        }
+      }
+
       updateActiveBusiness((company) => ({
         ...company,
         products: company.products.map((p) =>
-          p.id === productId ? { ...p, active: !p.active } : p
+          p.id === productId ? { ...p, active: nextActive } : p
         ),
       }));
+      return true;
     },
-    [updateActiveBusiness]
+    [activeBusiness.id, activeBusiness.products, personalDataSource, updateActiveBusiness]
   );
 
   const addCompanyInvoice = useCallback(
-    (input: CreateInvoiceInput) => {
+    async (input: CreateInvoiceInput): Promise<boolean> => {
       const todayIso = new Date().toISOString().slice(0, 10);
       const issueDate = input.issueDate || todayIso;
 
@@ -3220,6 +5098,70 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
             ];
 
       const totals = computeInvoiceLineTotals(rawItems, input.discountTotal ?? 0, 0);
+      const bizWsId = activeBusiness.id;
+
+      if (personalDataSource === 'mysql' && isNumericDbId(bizWsId)) {
+        try {
+          let resolvedCustomerId =
+            input.customerId && isNumericDbId(input.customerId) ? input.customerId : undefined;
+          if (!resolvedCustomerId) {
+            const existingCustomer = activeBusiness.parties.find(
+              (p) =>
+                p.role === 'customer' &&
+                isNumericDbId(p.id) &&
+                (p.organization.toLowerCase() === input.clientName.trim().toLowerCase() ||
+                  p.name.toLowerCase() === input.clientName.trim().toLowerCase())
+            );
+            if (existingCustomer) {
+              resolvedCustomerId = existingCustomer.id;
+            } else {
+              const custRes = await financeApiClient.createCustomer(
+                {
+                  name: input.clientName.trim(),
+                  companyName: input.clientName.trim(),
+                  currencyCode: activeBusiness.currency,
+                },
+                bizWsId
+              );
+              const rawCust = (custRes.data ?? {}) as Record<string, unknown>;
+              if (!rawCust.id || !isNumericDbId(String(rawCust.id))) {
+                throw new Error('Could not resolve a customer record for this invoice.');
+              }
+              resolvedCustomerId = String(rawCust.id);
+            }
+          }
+
+          await financeApiClient.createInvoice(
+            {
+              customerId: resolvedCustomerId,
+              invoiceNumber: input.invoiceNumber.trim(),
+              issueDate,
+              dueDate: input.dueDate,
+              currencyCode: activeBusiness.currency,
+              discountTotal: roundBizMoney(input.discountTotal ?? 0),
+              status: 'SENT',
+              notes: input.notes?.trim() || undefined,
+              items: rawItems.map((it) => ({
+                productId: it.productId && isNumericDbId(it.productId) ? it.productId : undefined,
+                description: it.description.trim(),
+                quantity: it.quantity,
+                unitPrice: roundBizMoney(it.unitPrice),
+                taxRatePct: it.taxRatePct,
+              })),
+            },
+            bizWsId
+          );
+          await loadBusinessWorkspacesFromApi();
+          toast.success(
+            `Issued invoice ${input.invoiceNumber} (${formatBusinessCurrency(totals.totalAmount, activeBusiness.currency)})`
+          );
+          return true;
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : 'Failed to create invoice');
+          return false;
+        }
+      }
+
       const items: InvoiceLineItem[] = rawItems.map((item, idx) => ({
         id: `li-${Date.now()}-${idx}`,
         productId: item.productId,
@@ -3267,34 +5209,20 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
       toast.success(
         `Issued invoice ${input.invoiceNumber} (${formatBusinessCurrency(totals.totalAmount, activeBusiness.currency)})`
       );
-      void systemApiClient
-        .recordAuditEvent(
-          {
-            scope: 'business',
-            workspaceKey: `business:${activeBusiness.id}`,
-            workspaceName: activeBusiness.name,
-            currency: activeBusiness.currency,
-            actorRole: 'OWNER',
-          },
-          {
-            action: 'INVOICE_CREATED',
-            entityType: 'Invoice',
-            entityId: input.invoiceNumber.trim(),
-            summary: `Issued invoice ${input.invoiceNumber.trim()} to ${input.clientName.trim()} for ${formatBusinessCurrency(totals.totalAmount, activeBusiness.currency)}.`,
-            metadata: {
-              invoiceNumber: input.invoiceNumber.trim(),
-              totalAmount: totals.totalAmount,
-              dueDate: input.dueDate,
-            },
-          }
-        )
-        .catch(() => undefined);
+      return true;
     },
-    [activeBusiness.currency, activeBusiness.id, activeBusiness.name, updateActiveBusiness]
+    [
+      activeBusiness.currency,
+      activeBusiness.id,
+      activeBusiness.parties,
+      loadBusinessWorkspacesFromApi,
+      personalDataSource,
+      updateActiveBusiness,
+    ]
   );
 
   const updateCompanyInvoice = useCallback(
-    (
+    async (
       invoiceId: string,
       patch: {
         invoiceNumber?: string;
@@ -3306,80 +5234,114 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
         notes?: string;
         items?: Omit<InvoiceLineItem, 'id' | 'lineTotal'>[];
       }
-    ) => {
-      let blockedReason = '';
-      updateActiveBusiness((company) => {
-        const existing = company.invoices.find((i) => i.id === invoiceId);
-        if (!existing) return company;
-        if (existing.status === 'paid') {
-          blockedReason = 'Paid invoices are finalized and cannot be modified.';
-          return company;
-        }
-
-        const rawItems = patch.items ?? existing.items;
-        const discount = patch.discountTotal ?? existing.discountTotal;
-        const totals = computeInvoiceLineTotals(rawItems, discount, existing.amountPaid);
-
-        if (totals.totalAmount < existing.amountPaid) {
-          blockedReason = 'Invoice total cannot be reduced below the amount already paid.';
-          return company;
-        }
-
-        const nextDueDate = patch.dueDate ?? existing.dueDate;
-        const nextStatus = classifyCompanyInvoiceStatus(
-          totals.totalAmount,
-          existing.amountPaid,
-          nextDueDate
-        );
-
-        const nextItems: InvoiceLineItem[] = rawItems.map((item, idx) => ({
-          id: 'id' in item && typeof item.id === 'string' ? item.id : `li-${Date.now()}-${idx}`,
-          productId: item.productId,
-          description: item.description.trim(),
-          quantity: item.quantity,
-          unitPrice: roundBizMoney(item.unitPrice),
-          taxRatePct: item.taxRatePct,
-          lineTotal: totals.lineTotals[idx],
-        }));
-
-        return {
-          ...company,
-          invoices: company.invoices.map((inv) =>
-            inv.id === invoiceId
-              ? {
-                  ...inv,
-                  invoiceNumber: patch.invoiceNumber?.trim() || inv.invoiceNumber,
-                  customerId: patch.customerId ?? inv.customerId,
-                  clientName: patch.clientName?.trim() || inv.clientName,
-                  issueDate: patch.issueDate ?? inv.issueDate,
-                  dueDate: nextDueDate,
-                  dueLabel:
-                    nextStatus === 'partially_paid'
-                      ? 'Partially Paid'
-                      : nextStatus === 'overdue'
-                        ? 'Overdue'
-                        : `Due ${nextDueDate}`,
-                  items: nextItems,
-                  subtotal: totals.subtotal,
-                  discountTotal: totals.discountTotal,
-                  taxTotal: totals.taxTotal,
-                  amount: totals.totalAmount,
-                  balanceDue: totals.balanceDue,
-                  status: nextStatus,
-                  notes: patch.notes !== undefined ? patch.notes.trim() || undefined : inv.notes,
-                }
-              : inv
-          ),
-        };
-      });
-
-      if (blockedReason) {
-        toast.error(blockedReason);
-      } else {
-        toast.success('Invoice updated');
+    ): Promise<boolean> => {
+      const existing = activeBusiness.invoices.find((i) => i.id === invoiceId);
+      if (!existing) return false;
+      if (existing.status === 'paid') {
+        toast.error('Paid invoices are finalized and cannot be modified.');
+        return false;
       }
+
+      const rawItems = patch.items ?? existing.items;
+      const discount = patch.discountTotal ?? existing.discountTotal;
+      const totals = computeInvoiceLineTotals(rawItems, discount, existing.amountPaid);
+
+      if (totals.totalAmount < existing.amountPaid) {
+        toast.error('Invoice total cannot be reduced below the amount already paid.');
+        return false;
+      }
+
+      const bizWsId = activeBusiness.id;
+      if (personalDataSource === 'mysql' && isNumericDbId(bizWsId)) {
+        if (!isNumericDbId(invoiceId)) {
+          toast.error('Cannot update an unsynchronized invoice.');
+          return false;
+        }
+        try {
+          const payload: Record<string, unknown> = {
+            invoiceNumber: patch.invoiceNumber?.trim() || undefined,
+            customerId: patch.customerId && isNumericDbId(patch.customerId) ? patch.customerId : undefined,
+            issueDate: patch.issueDate || undefined,
+            dueDate: patch.dueDate || undefined,
+            discountTotal: patch.discountTotal !== undefined ? roundBizMoney(patch.discountTotal) : undefined,
+            notes: patch.notes !== undefined ? patch.notes.trim() || null : undefined,
+          };
+          if (patch.items) {
+            payload.items = patch.items.map((it) => ({
+              productId: it.productId && isNumericDbId(it.productId) ? it.productId : undefined,
+              description: it.description.trim(),
+              quantity: it.quantity,
+              unitPrice: roundBizMoney(it.unitPrice),
+              taxRatePct: it.taxRatePct,
+            }));
+          }
+          await financeApiClient.updateInvoice(invoiceId, payload, bizWsId);
+          await loadBusinessWorkspacesFromApi();
+          toast.success('Invoice updated');
+          return true;
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : 'Failed to update invoice');
+          return false;
+        }
+      }
+
+      const nextDueDate = patch.dueDate ?? existing.dueDate;
+      const nextStatus = classifyCompanyInvoiceStatus(
+        totals.totalAmount,
+        existing.amountPaid,
+        nextDueDate
+      );
+
+      const nextItems: InvoiceLineItem[] = rawItems.map((item, idx) => ({
+        id: 'id' in item && typeof item.id === 'string' ? item.id : `li-${Date.now()}-${idx}`,
+        productId: item.productId,
+        description: item.description.trim(),
+        quantity: item.quantity,
+        unitPrice: roundBizMoney(item.unitPrice),
+        taxRatePct: item.taxRatePct,
+        lineTotal: totals.lineTotals[idx],
+      }));
+
+      updateActiveBusiness((company) => ({
+        ...company,
+        invoices: company.invoices.map((inv) =>
+          inv.id === invoiceId
+            ? {
+                ...inv,
+                invoiceNumber: patch.invoiceNumber?.trim() || inv.invoiceNumber,
+                customerId: patch.customerId ?? inv.customerId,
+                clientName: patch.clientName?.trim() || inv.clientName,
+                issueDate: patch.issueDate ?? inv.issueDate,
+                dueDate: nextDueDate,
+                dueLabel:
+                  nextStatus === 'partially_paid'
+                    ? 'Partially Paid'
+                    : nextStatus === 'overdue'
+                      ? 'Overdue'
+                      : `Due ${nextDueDate}`,
+                items: nextItems,
+                subtotal: totals.subtotal,
+                discountTotal: totals.discountTotal,
+                taxTotal: totals.taxTotal,
+                amount: totals.totalAmount,
+                balanceDue: totals.balanceDue,
+                status: nextStatus,
+                notes: patch.notes !== undefined ? patch.notes.trim() || undefined : inv.notes,
+              }
+            : inv
+        ),
+      }));
+
+      toast.success('Invoice updated');
+      return true;
     },
-    [updateActiveBusiness]
+    [
+      activeBusiness.id,
+      activeBusiness.invoices,
+      loadBusinessWorkspacesFromApi,
+      personalDataSource,
+      updateActiveBusiness,
+    ]
   );
 
   /**
@@ -3387,7 +5349,7 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
    * Invoices are NEVER marked 'paid' without a recorded payment covering the full balance.
    */
   const recordInvoicePayment = useCallback(
-    (input: {
+    async (input: {
       invoiceId: string;
       amount: number;
       date: string;
@@ -3395,7 +5357,7 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
       accountId: string;
       referenceNo?: string;
       notes?: string;
-    }): boolean => {
+    }): Promise<boolean> => {
       const targetInv = activeBusiness.invoices.find((i) => i.id === input.invoiceId);
       if (!targetInv) {
         toast.error('Invoice not found in active company workspace.');
@@ -3428,6 +5390,39 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
       const nextPaid = roundBizMoney(Math.min(targetInv.amount, targetInv.amountPaid + cleanAmt));
       const nextDue = roundBizMoney(Math.max(0, targetInv.amount - nextPaid));
       const nextStatus = nextDue <= 0 ? 'paid' : 'partially_paid';
+
+      const bizWsId = activeBusiness.id;
+      if (personalDataSource === 'mysql' && isNumericDbId(bizWsId)) {
+        if (!isNumericDbId(targetInv.id) || !isNumericDbId(depositAcc.id)) {
+          toast.error('Invoice or deposit account is not synchronized with the database.');
+          return false;
+        }
+        try {
+          await financeApiClient.createPayment(
+            {
+              invoiceId: targetInv.id,
+              accountId: depositAcc.id,
+              direction: 'INBOUND',
+              paymentMethod: toApiPaymentMethod(input.method),
+              amount: cleanAmt,
+              paymentDate: input.date,
+              referenceNo: input.referenceNo?.trim() || undefined,
+              notes: input.notes?.trim() || undefined,
+            },
+            bizWsId
+          );
+          await loadBusinessWorkspacesFromApi();
+          toast.success(
+            nextStatus === 'paid'
+              ? `Recorded full payment of ${formatBusinessCurrency(cleanAmt, activeBusiness.currency)} for ${targetInv.invoiceNumber}`
+              : `Recorded partial payment of ${formatBusinessCurrency(cleanAmt, activeBusiness.currency)} for ${targetInv.invoiceNumber} (Balance: ${formatBusinessCurrency(nextDue, activeBusiness.currency)})`
+          );
+          return true;
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : 'Failed to record invoice payment');
+          return false;
+        }
+      }
 
       updateActiveBusiness((company) => {
         const paymentRecord: BusinessPayment = {
@@ -3493,29 +5488,6 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
           ? `Recorded full payment of ${formatBusinessCurrency(cleanAmt, activeBusiness.currency)} for ${targetInv.invoiceNumber}`
           : `Recorded partial payment of ${formatBusinessCurrency(cleanAmt, activeBusiness.currency)} for ${targetInv.invoiceNumber} (Balance: ${formatBusinessCurrency(nextDue, activeBusiness.currency)})`
       );
-      void systemApiClient
-        .recordAuditEvent(
-          {
-            scope: 'business',
-            workspaceKey: `business:${activeBusiness.id}`,
-            workspaceName: activeBusiness.name,
-            currency: activeBusiness.currency,
-            actorRole: 'OWNER',
-          },
-          {
-            action: 'INVOICE_PAYMENT_RECORDED',
-            entityType: 'Payment',
-            entityId: targetInv.invoiceNumber,
-            summary: `Recorded ${nextStatus === 'paid' ? 'full' : 'partial'} payment of ${formatBusinessCurrency(cleanAmt, activeBusiness.currency)} on invoice ${targetInv.invoiceNumber}.`,
-            metadata: {
-              invoiceNumber: targetInv.invoiceNumber,
-              amount: cleanAmt,
-              method: input.method,
-              remainingBalance: nextDue,
-            },
-          }
-        )
-        .catch(() => undefined);
       return true;
     },
     [
@@ -3523,13 +5495,14 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
       activeBusiness.currency,
       activeBusiness.id,
       activeBusiness.invoices,
-      activeBusiness.name,
+      loadBusinessWorkspacesFromApi,
+      personalDataSource,
       updateActiveBusiness,
     ]
   );
 
   const addBusinessBill = useCallback(
-    (input: {
+    async (input: {
       entryType: BusinessBillEntryType;
       vendorId?: string;
       vendorName: string;
@@ -3540,10 +5513,54 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
       dueDate: string;
       autopay?: boolean;
       notes?: string;
-    }) => {
+    }): Promise<boolean> => {
       const meta = computeBillDueMeta(input.dueDate, 'upcoming');
+      const bizWsId = activeBusiness.id;
+      const cleanAmt = roundBizMoney(input.amount);
+      const matchedVendor = activeBusiness.parties.find(
+        (p) =>
+          p.role === 'vendor' &&
+          (p.id === input.vendorId ||
+            p.name.toLowerCase() === input.vendorName.toLowerCase() ||
+            p.organization.toLowerCase() === input.vendorName.toLowerCase())
+      );
+
+      if (personalDataSource === 'mysql' && isNumericDbId(bizWsId)) {
+        const catId =
+          businessCategoryIdsRef.current[bizWsId]?.[
+            `EXPENSE:${input.category.trim().toLowerCase()}`
+          ];
+        try {
+          await financeApiClient.createBill(
+            {
+              entryType: input.entryType === 'purchase' ? 'PURCHASE' : 'VENDOR_BILL',
+              vendorId: matchedVendor && isNumericDbId(matchedVendor.id) ? matchedVendor.id : undefined,
+              categoryId: catId && isNumericDbId(catId) ? catId : undefined,
+              referenceNo: input.referenceNo?.trim() || undefined,
+              title: input.title.trim(),
+              providerName: input.vendorName.trim(),
+              amount: cleanAmt,
+              currencyCode: activeBusiness.currency,
+              dueDate: input.dueDate,
+              recurrence: 'ONCE',
+              autopay: input.autopay ?? false,
+              notes: input.notes?.trim() || undefined,
+            },
+            bizWsId
+          );
+          await loadBusinessWorkspacesFromApi();
+          toast.success(
+            `Added ${input.entryType === 'purchase' ? 'purchase entry' : 'vendor bill'}: ${input.title.trim()}`
+          );
+          return true;
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : 'Failed to create vendor bill');
+          return false;
+        }
+      }
+
       updateActiveBusiness((company) => {
-        const matchedVendor = company.parties.find(
+        const localVendor = company.parties.find(
           (p) =>
             p.role === 'vendor' &&
             (p.id === input.vendorId ||
@@ -3554,15 +5571,15 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
         const created: BusinessBill = {
           id: `bbill-${Date.now()}`,
           companyId: company.id,
-          vendorId: matchedVendor?.id ?? input.vendorId,
+          vendorId: localVendor?.id ?? input.vendorId,
           entryType: input.entryType,
           referenceNo: input.referenceNo?.trim() || undefined,
           title: input.title.trim(),
-          vendorName: matchedVendor?.name ?? input.vendorName.trim(),
+          vendorName: localVendor?.name ?? input.vendorName.trim(),
           category: input.category,
           dueDate: input.dueDate,
           dueLabel: meta.dueLabel,
-          amount: roundBizMoney(input.amount),
+          amount: cleanAmt,
           status: meta.status,
           autopay: input.autopay ?? false,
           notes: input.notes?.trim() || undefined,
@@ -3576,34 +5593,102 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
       toast.success(
         `Added ${input.entryType === 'purchase' ? 'purchase entry' : 'vendor bill'}: ${input.title.trim()}`
       );
+      return true;
     },
-    [updateActiveBusiness]
+    [
+      activeBusiness.currency,
+      activeBusiness.id,
+      activeBusiness.parties,
+      loadBusinessWorkspacesFromApi,
+      personalDataSource,
+      updateActiveBusiness,
+    ]
   );
 
   const updateBusinessBill = useCallback(
-    (billId: string, patch: Partial<Omit<BusinessBill, 'id' | 'companyId'>>) => {
+    async (
+      billId: string,
+      patch: Partial<Omit<BusinessBill, 'id' | 'companyId'>>
+    ): Promise<boolean> => {
+      const bizWsId = activeBusiness.id;
+      const existing = activeBusiness.bills.find((b) => b.id === billId);
+      if (!existing) return false;
+
+      if (personalDataSource === 'mysql' && isNumericDbId(bizWsId)) {
+        if (!isNumericDbId(billId)) {
+          toast.error('Cannot update an unsynchronized vendor bill.');
+          return false;
+        }
+        try {
+          const payload: Record<string, unknown> = {
+            entryType:
+              patch.entryType === 'purchase'
+                ? 'PURCHASE'
+                : patch.entryType === 'vendor_bill'
+                  ? 'VENDOR_BILL'
+                  : undefined,
+            referenceNo: patch.referenceNo?.trim() || undefined,
+            title: patch.title?.trim(),
+            providerName: patch.vendorName?.trim(),
+            autopay: patch.autopay,
+            notes: patch.notes !== undefined ? patch.notes.trim() || null : undefined,
+          };
+          if (existing.status !== 'paid') {
+            if (patch.amount !== undefined) payload.amount = roundBizMoney(patch.amount);
+            if (patch.dueDate) payload.dueDate = patch.dueDate;
+          }
+          await financeApiClient.updateBill(billId, payload, bizWsId);
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : 'Failed to update vendor bill');
+          return false;
+        }
+      }
+
       updateActiveBusiness((company) => ({
         ...company,
         bills: company.bills.map((b) => (b.id === billId ? { ...b, ...patch } : b)),
       }));
       toast.success('Vendor bill updated');
+      return true;
     },
-    [updateActiveBusiness]
+    [activeBusiness.bills, activeBusiness.id, personalDataSource, updateActiveBusiness]
   );
 
   const deleteBusinessBill = useCallback(
-    (billId: string) => {
+    async (billId: string): Promise<boolean> => {
+      const target = activeBusiness.bills.find((b) => b.id === billId);
+      if (!target) return false;
+      if (target.status === 'paid') {
+        toast.error('Paid vendor bills cannot be deleted.');
+        return false;
+      }
+      const bizWsId = activeBusiness.id;
+
+      if (personalDataSource === 'mysql' && isNumericDbId(bizWsId)) {
+        if (!isNumericDbId(billId)) {
+          toast.error('Cannot remove an unsynchronized vendor bill.');
+          return false;
+        }
+        try {
+          await financeApiClient.deleteBill(billId, bizWsId);
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : 'Failed to remove vendor bill');
+          return false;
+        }
+      }
+
       updateActiveBusiness((company) => ({
         ...company,
         bills: company.bills.filter((b) => b.id !== billId),
       }));
       toast.success('Removed vendor bill entry');
+      return true;
     },
-    [updateActiveBusiness]
+    [activeBusiness.bills, activeBusiness.id, personalDataSource, updateActiveBusiness]
   );
 
   const payBusinessBill = useCallback(
-    (
+    async (
       billId: string,
       options?: {
         accountId?: string;
@@ -3611,23 +5696,50 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
         paymentDate?: string;
         referenceNo?: string;
       }
-    ) => {
-      let paidBillTitle = '';
-      let paidBillAmount = 0;
+    ): Promise<boolean> => {
+      const target = activeBusiness.bills.find((b) => b.id === billId);
+      if (!target) return false;
+      if (target.status === 'paid') {
+        toast.error('This vendor bill has already been paid.');
+        return false;
+      }
+
+      const payAcc =
+        activeBusiness.accounts.find((a) => a.id === options?.accountId && !a.archived) ??
+        activeBusiness.accounts.find((a) => !a.archived) ??
+        activeBusiness.accounts[0];
+      const payDate = options?.paymentDate || new Date().toISOString().slice(0, 10);
+      const payMethod: BusinessPaymentMethod = options?.method ?? 'Bank Transfer';
+      const bizWsId = activeBusiness.id;
+
+      if (personalDataSource === 'mysql' && isNumericDbId(bizWsId)) {
+        if (!isNumericDbId(billId) || !payAcc || !isNumericDbId(payAcc.id)) {
+          toast.error('Bill or payment account is not synchronized with the database.');
+          return false;
+        }
+        try {
+          await financeApiClient.payBill(
+            billId,
+            {
+              accountId: payAcc.id,
+              paymentMethod: toApiPaymentMethod(payMethod),
+              paymentDate: payDate,
+              referenceNo: options?.referenceNo?.trim() || undefined,
+            },
+            bizWsId
+          );
+          await loadBusinessWorkspacesFromApi();
+          toast.success(
+            `Recorded vendor payment for ${target.title} (${formatBusinessCurrency(target.amount, activeBusiness.currency)})`
+          );
+          return true;
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : 'Failed to pay vendor bill');
+          return false;
+        }
+      }
 
       updateActiveBusiness((company) => {
-        const target = company.bills.find((b) => b.id === billId);
-        if (!target || target.status === 'paid') return company;
-        paidBillTitle = target.title;
-        paidBillAmount = target.amount;
-
-        const payAcc =
-          company.accounts.find((a) => a.id === options?.accountId && !a.archived) ??
-          company.accounts.find((a) => !a.archived) ??
-          company.accounts[0];
-        const payDate = options?.paymentDate || new Date().toISOString().slice(0, 10);
-        const payMethod: BusinessPaymentMethod = options?.method ?? 'Bank Transfer';
-
         const nextBills = company.bills.map((b) =>
           b.id === billId
             ? {
@@ -3683,25 +5795,51 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
         };
       });
 
-      if (paidBillTitle) {
-        toast.success(
-          `Recorded vendor payment for ${paidBillTitle} (${formatBusinessCurrency(paidBillAmount, activeBusiness.currency)})`
-        );
-      }
+      toast.success(
+        `Recorded vendor payment for ${target.title} (${formatBusinessCurrency(target.amount, activeBusiness.currency)})`
+      );
+      return true;
     },
-    [activeBusiness.currency, updateActiveBusiness]
+    [
+      activeBusiness.accounts,
+      activeBusiness.bills,
+      activeBusiness.currency,
+      activeBusiness.id,
+      loadBusinessWorkspacesFromApi,
+      personalDataSource,
+      updateActiveBusiness,
+    ]
   );
 
   const toggleBusinessBillAutopay = useCallback(
-    (billId: string) => {
+    async (billId: string): Promise<boolean> => {
+      const target = activeBusiness.bills.find((b) => b.id === billId);
+      if (!target) return false;
+      const nextAutopay = !target.autopay;
+      const bizWsId = activeBusiness.id;
+
+      if (personalDataSource === 'mysql' && isNumericDbId(bizWsId)) {
+        if (!isNumericDbId(billId)) {
+          toast.error('Cannot update autopay on an unsynchronized vendor bill.');
+          return false;
+        }
+        try {
+          await financeApiClient.updateBill(billId, { autopay: nextAutopay }, bizWsId);
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : 'Failed to toggle autopay');
+          return false;
+        }
+      }
+
       updateActiveBusiness((company) => ({
         ...company,
         bills: company.bills.map((b) =>
-          b.id === billId ? { ...b, autopay: !b.autopay } : b
+          b.id === billId ? { ...b, autopay: nextAutopay } : b
         ),
       }));
+      return true;
     },
-    [updateActiveBusiness]
+    [activeBusiness.bills, activeBusiness.id, personalDataSource, updateActiveBusiness]
   );
 
   const contributeBusinessGoal = useCallback(
@@ -3721,71 +5859,170 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
   );
 
   const addBusinessBudget = useCallback(
-    (input: {
+    async (input: {
       name: string;
       scope: BusinessBudgetScope;
       scopeLabel: string;
       category: string;
       monthlyLimit: number;
-    }) => {
+    }): Promise<boolean> => {
+      const bizWsId = activeBusiness.id;
+      const cleanName = input.name.trim();
+      const cleanScopeLabel = input.scopeLabel.trim() || cleanName;
+      const cleanLimit = roundBizMoney(input.monthlyLimit);
+
+      if (personalDataSource === 'mysql' && isNumericDbId(bizWsId)) {
+        const apiKind = input.scope === 'revenue_target' ? 'INCOME' : 'EXPENSE';
+        const catId =
+          businessCategoryIdsRef.current[bizWsId]?.[
+            `${apiKind}:${input.category.trim().toLowerCase()}`
+          ];
+        const now = new Date();
+        const ym = now.toISOString().slice(0, 7);
+        const periodStart = `${ym}-01`;
+        const periodEnd = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 0))
+          .toISOString()
+          .slice(0, 10);
+        try {
+          const res = await financeApiClient.createBudget(
+            {
+              categoryId: catId && isNumericDbId(catId) ? catId : undefined,
+              name: cleanName,
+              scope: input.scope.toUpperCase(),
+              scopeLabel: cleanScopeLabel,
+              periodType: 'MONTHLY',
+              periodStart,
+              periodEnd,
+              limitAmount: cleanLimit,
+              currencyCode: activeBusiness.currency,
+              alertThresholdPct: 80,
+            },
+            bizWsId
+          );
+          if (!res.data || typeof res.data !== 'object') {
+            throw new Error('Business budget creation did not return a database record.');
+          }
+          const persisted = mapApiBusinessBudget(res.data as Record<string, unknown>, bizWsId);
+          updateActiveBusiness((company) => ({
+            ...company,
+            budgets: [persisted, ...company.budgets],
+          }));
+          toast.success(`Created ${input.scope.replace('_', ' ')} budget "${persisted.name}"`);
+          return true;
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : 'Failed to create business budget');
+          return false;
+        }
+      }
+
       updateActiveBusiness((company) => ({
         ...company,
         budgets: [
           {
             id: `bbdg-${Date.now()}`,
             companyId: company.id,
-            name: input.name.trim(),
+            name: cleanName,
             scope: input.scope,
-            scopeLabel: input.scopeLabel.trim() || input.name.trim(),
+            scopeLabel: cleanScopeLabel,
             category: input.category,
-            monthlyLimit: roundBizMoney(input.monthlyLimit),
+            monthlyLimit: cleanLimit,
             spent: 0,
           },
           ...company.budgets,
         ],
       }));
-      toast.success(`Created ${input.scope.replace('_', ' ')} budget "${input.name.trim()}"`);
+      toast.success(`Created ${input.scope.replace('_', ' ')} budget "${cleanName}"`);
+      return true;
     },
-    [updateActiveBusiness]
+    [activeBusiness.currency, activeBusiness.id, personalDataSource, updateActiveBusiness]
   );
 
   const updateBusinessBudget = useCallback(
-    (budgetId: string, patch: Partial<Omit<BusinessBudget, 'id' | 'companyId'>>) => {
+    async (
+      budgetId: string,
+      patch: Partial<Omit<BusinessBudget, 'id' | 'companyId'>>
+    ): Promise<boolean> => {
+      const bizWsId = activeBusiness.id;
+      if (personalDataSource === 'mysql' && isNumericDbId(bizWsId)) {
+        if (!isNumericDbId(budgetId)) {
+          toast.error('Cannot update an unsynchronized business budget.');
+          return false;
+        }
+        try {
+          await financeApiClient.updateBudget(
+            budgetId,
+            {
+              name: patch.name?.trim(),
+              scope: patch.scope ? patch.scope.toUpperCase() : undefined,
+              scopeLabel: patch.scopeLabel?.trim(),
+              limitAmount:
+                patch.monthlyLimit !== undefined ? roundBizMoney(patch.monthlyLimit) : undefined,
+            },
+            bizWsId
+          );
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : 'Failed to update business budget');
+          return false;
+        }
+      }
+
       updateActiveBusiness((company) => ({
         ...company,
         budgets: company.budgets.map((b) => (b.id === budgetId ? { ...b, ...patch } : b)),
       }));
       toast.success('Business budget updated');
+      return true;
     },
-    [updateActiveBusiness]
+    [activeBusiness.id, personalDataSource, updateActiveBusiness]
   );
 
   const deleteBusinessBudget = useCallback(
-    (budgetId: string) => {
+    async (budgetId: string): Promise<boolean> => {
+      const bizWsId = activeBusiness.id;
+      if (personalDataSource === 'mysql' && isNumericDbId(bizWsId)) {
+        if (!isNumericDbId(budgetId)) {
+          toast.error('Cannot remove an unsynchronized business budget.');
+          return false;
+        }
+        try {
+          await financeApiClient.deleteBudget(budgetId, bizWsId);
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : 'Failed to delete business budget');
+          return false;
+        }
+      }
+
       updateActiveBusiness((company) => ({
         ...company,
         budgets: company.budgets.filter((b) => b.id !== budgetId),
       }));
       toast.success('Business budget removed');
+      return true;
     },
-    [updateActiveBusiness]
+    [activeBusiness.id, personalDataSource, updateActiveBusiness]
   );
 
   const updateBusinessBudgetLimit = useCallback(
-    (category: string, newLimit: number) => {
-      updateActiveBusiness((company) => ({
-        ...company,
-        budgets: company.budgets.map((b) =>
-          b.category === category ? { ...b, monthlyLimit: newLimit } : b
-        ),
-      }));
-      toast.success(`Updated ${category} budget cap to ${formatBusinessCurrency(newLimit, activeBusiness.currency)}`);
+    async (category: string, newLimit: number): Promise<boolean> => {
+      const existing = activeBusiness.budgets.find(
+        (b) => b.category.toLowerCase() === category.toLowerCase()
+      );
+      if (existing) {
+        return updateBusinessBudget(existing.id, { monthlyLimit: roundBizMoney(newLimit) });
+      }
+      return addBusinessBudget({
+        name: `${category} Operating Cap`,
+        scope: 'operating',
+        scopeLabel: category,
+        category,
+        monthlyLimit: roundBizMoney(newLimit),
+      });
     },
-    [activeBusiness.currency, updateActiveBusiness]
+    [activeBusiness.budgets, addBusinessBudget, updateBusinessBudget]
   );
 
   const sendBusinessAiPrompt = useCallback(
-    (prompt: string) => {
+    async (prompt: string): Promise<void> => {
       const clean = prompt.trim();
       if (!clean) return;
 
@@ -3799,6 +6036,127 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
         }),
       };
 
+      const bizWsId = activeBusiness.id;
+      if (personalDataSource === 'mysql' && isNumericDbId(bizWsId)) {
+        updateActiveBusiness((company) => ({
+          ...company,
+          aiMessages: [...company.aiMessages, userMsg],
+        }));
+        setBusinessAiSending(true);
+        try {
+          const context: BusinessAiContextPayload = {
+            scope: 'business',
+            workspaceId: bizWsId,
+            workspaceName: activeBusiness.name,
+            legalName: activeBusiness.legalName || activeBusiness.name,
+            currency: activeBusiness.currency,
+            gstin: activeBusiness.gstin || null,
+            accounts: activeBusiness.accounts
+              .filter((a) => !a.archived)
+              .map((a) => ({
+                id: a.id,
+                name: a.name,
+                accountType: a.accountType,
+                balance: a.balance,
+              })),
+            transactions: activeBusiness.transactions
+              .slice(0, 500)
+              .map((t) => ({
+                id: t.id,
+                date: t.date,
+                amount: t.amount,
+                type: t.isInternalTransfer ? 'transfer' : t.type,
+                category: t.category,
+                merchant: t.counterparty,
+                description: t.description,
+                isInternalTransfer: t.isInternalTransfer,
+              })),
+            invoices: activeBusiness.invoices.slice(0, 200).map((inv) => ({
+              id: inv.id,
+              invoiceNumber: inv.invoiceNumber,
+              customerName: inv.clientName,
+              issueDate: inv.issueDate,
+              dueDate: inv.dueDate,
+              totalAmount: inv.amount,
+              paidAmount: inv.amountPaid,
+              balanceDue: inv.balanceDue,
+              status: inv.status,
+            })),
+            vendorBills: activeBusiness.bills.slice(0, 200).map((b) => ({
+              id: b.id,
+              title: b.title,
+              amount: b.amount,
+              dueDate: b.dueDate,
+              status: b.status,
+            })),
+            budgets: businessBudgetsLive.map((b) => ({
+              id: b.id,
+              category: b.category,
+              limitAmount: b.monthlyLimit,
+              spentAmount: b.actual,
+            })),
+          };
+
+          const history = activeBusiness.aiMessages
+            .filter((m) => !m.id.endsWith('-ai-welcome'))
+            .slice(-10)
+            .map((m) => ({ role: m.role, content: m.content }));
+
+          const res = await aiApiClient.sendChat({
+            message: clean,
+            history,
+            context,
+          });
+
+          const replyMsg: BusinessAiMessage = {
+            id: `bai-${Date.now()}`,
+            role: 'assistant',
+            content: res.reply,
+            timestamp: new Date().toLocaleTimeString('en-IN', {
+              hour: '2-digit',
+              minute: '2-digit',
+            }),
+            highlights: res.proposedAction
+              ? [
+                  {
+                    label: `Suggested ${res.proposedAction.category} Cap`,
+                    value: formatBusinessCurrency(res.proposedAction.proposedLimit, activeBusiness.currency),
+                    tone: 'neutral',
+                  },
+                ]
+              : undefined,
+          };
+          updateActiveBusiness((company) => ({
+            ...company,
+            aiMessages: [...company.aiMessages, replyMsg],
+          }));
+        } catch (err) {
+          const msg =
+            err instanceof Error
+              ? err.message
+              : 'Business AI CFO could not process your request right now.';
+          toast.error(msg);
+          updateActiveBusiness((company) => ({
+            ...company,
+            aiMessages: [
+              ...company.aiMessages,
+              {
+                id: `bai-err-${Date.now()}`,
+                role: 'assistant',
+                content: `Unable to analyze ${activeBusiness.name} right now: ${msg}`,
+                timestamp: new Date().toLocaleTimeString('en-IN', {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                }),
+              },
+            ],
+          }));
+        } finally {
+          setBusinessAiSending(false);
+        }
+        return;
+      }
+
       const reply = generateBusinessAiReply(clean, {
         company: activeBusiness,
         kpis: businessKpis,
@@ -3811,29 +6169,53 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
         aiMessages: [...company.aiMessages, userMsg, reply],
       }));
     },
-    [activeBusiness, businessExpenseSlices, businessHealth, businessKpis, updateActiveBusiness]
+    [
+      activeBusiness,
+      businessBudgetsLive,
+      businessExpenseSlices,
+      businessHealth,
+      businessKpis,
+      personalDataSource,
+      updateActiveBusiness,
+    ]
   );
 
   const inviteBusinessMember = useCallback(
-    (email: string, role: 'Admin' | 'Accountant' | 'Employee') => {
+    async (email: string, role: 'Admin' | 'Accountant' | 'Employee'): Promise<boolean> => {
       const cleanEmail = email.trim().toLowerCase();
       if (!cleanEmail || !cleanEmail.includes('@')) {
         toast.error('Please enter a valid work email address.');
-        return;
+        return false;
       }
       const alreadyMember = activeBusiness.team.some(
         (m) => m.email.toLowerCase() === cleanEmail
       );
       if (alreadyMember) {
         toast.error('This user is already an active member of this business workspace.');
-        return;
+        return false;
       }
       const alreadyInvited = activeBusiness.invitations.some(
         (i) => i.email.toLowerCase() === cleanEmail && i.status === 'Pending'
       );
       if (alreadyInvited) {
         toast.error('A pending invitation already exists for this email.');
-        return;
+        return false;
+      }
+
+      const bizWsId = activeBusiness.id;
+      if (personalDataSource === 'mysql' && isNumericDbId(bizWsId)) {
+        try {
+          await financeApiClient.inviteBusinessMember(bizWsId, {
+            email: cleanEmail,
+            role: toApiMemberRole(role),
+          });
+          await loadBusinessWorkspacesFromApi();
+          toast.success(`Invited ${cleanEmail} as ${role}`);
+          return true;
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : 'Failed to send invitation');
+          return false;
+        }
       }
 
       const today = new Date().toISOString().slice(0, 10);
@@ -3857,39 +6239,40 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
         ],
       }));
       toast.success(`Invited ${cleanEmail} as ${role}`);
-      void systemApiClient
-        .recordAuditEvent(
-          {
-            scope: 'business',
-            workspaceKey: `business:${activeBusiness.id}`,
-            workspaceName: activeBusiness.name,
-            currency: activeBusiness.currency,
-            actorRole: 'OWNER',
-          },
-          {
-            action: 'MEMBER_INVITED',
-            entityType: 'WorkspaceInvitation',
-            entityId: cleanEmail,
-            summary: `Invited ${cleanEmail} to ${activeBusiness.name} with role ${role}.`,
-            metadata: { invitedEmail: cleanEmail, assignedRole: role },
-          }
-        )
-        .catch(() => undefined);
+      return true;
     },
     [
-      activeBusiness.currency,
       activeBusiness.id,
       activeBusiness.invitations,
-      activeBusiness.name,
       activeBusiness.team,
+      loadBusinessWorkspacesFromApi,
+      personalDataSource,
       updateActiveBusiness,
     ]
   );
 
   const acceptBusinessInvitation = useCallback(
-    (invitationId: string) => {
+    async (invitationId: string): Promise<boolean> => {
       const inv = activeBusiness.invitations.find((i) => i.id === invitationId);
-      if (!inv || inv.status !== 'Pending') return;
+      if (!inv || inv.status !== 'Pending') return false;
+      const bizWsId = activeBusiness.id;
+
+      if (personalDataSource === 'mysql' && isNumericDbId(bizWsId)) {
+        if (!inv.token) {
+          toast.error('Invitation token is unavailable.');
+          return false;
+        }
+        try {
+          await financeApiClient.acceptInvitation(inv.token);
+          await loadBusinessWorkspacesFromApi();
+          toast.success(`Accepted invitation for ${inv.email} (${inv.role})`);
+          return true;
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : 'Failed to accept invitation');
+          return false;
+        }
+      }
+
       const derivedName = inv.email
         .split('@')[0]
         .split(/[._-]+/)
@@ -3915,12 +6298,33 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
         ],
       }));
       toast.success(`Accepted invitation for ${inv.email} (${inv.role})`);
+      return true;
     },
-    [activeBusiness.invitations, updateActiveBusiness]
+    [
+      activeBusiness.id,
+      activeBusiness.invitations,
+      loadBusinessWorkspacesFromApi,
+      personalDataSource,
+      updateActiveBusiness,
+    ]
   );
 
   const revokeBusinessInvitation = useCallback(
-    (invitationId: string) => {
+    async (invitationId: string): Promise<boolean> => {
+      const bizWsId = activeBusiness.id;
+      if (personalDataSource === 'mysql' && isNumericDbId(bizWsId)) {
+        if (!isNumericDbId(invitationId)) {
+          toast.error('Cannot revoke an unsynchronized invitation.');
+          return false;
+        }
+        try {
+          await financeApiClient.revokeInvitation(bizWsId, invitationId);
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : 'Failed to revoke invitation');
+          return false;
+        }
+      }
+
       updateActiveBusiness((company) => ({
         ...company,
         invitations: company.invitations.map((i) =>
@@ -3928,12 +6332,27 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
         ),
       }));
       toast.info('Invitation revoked');
+      return true;
     },
-    [updateActiveBusiness]
+    [activeBusiness.id, personalDataSource, updateActiveBusiness]
   );
 
   const changeBusinessMemberRole = useCallback(
-    (memberId: string, role: 'Admin' | 'Accountant' | 'Employee') => {
+    async (memberId: string, role: 'Admin' | 'Accountant' | 'Employee'): Promise<boolean> => {
+      const bizWsId = activeBusiness.id;
+      if (personalDataSource === 'mysql' && isNumericDbId(bizWsId)) {
+        if (!isNumericDbId(memberId)) {
+          toast.error('Cannot update role for an unsynchronized member.');
+          return false;
+        }
+        try {
+          await financeApiClient.changeMemberRole(bizWsId, memberId, toApiMemberRole(role));
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : 'Failed to update member role');
+          return false;
+        }
+      }
+
       updateActiveBusiness((company) => ({
         ...company,
         team: company.team.map((m) =>
@@ -3941,67 +6360,41 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
         ),
       }));
       toast.success(`Updated member role to ${role}`);
-      void systemApiClient
-        .recordAuditEvent(
-          {
-            scope: 'business',
-            workspaceKey: `business:${activeBusiness.id}`,
-            workspaceName: activeBusiness.name,
-            currency: activeBusiness.currency,
-            actorRole: 'OWNER',
-          },
-          {
-            action: 'MEMBER_ROLE_CHANGED',
-            entityType: 'WorkspaceMember',
-            entityId: memberId,
-            summary: `Updated team member role to ${role} in ${activeBusiness.name}.`,
-            metadata: { memberId, newRole: role },
-          }
-        )
-        .catch(() => undefined);
+      return true;
     },
-    [activeBusiness.currency, activeBusiness.id, activeBusiness.name, updateActiveBusiness]
+    [activeBusiness.id, personalDataSource, updateActiveBusiness]
   );
 
   const removeBusinessMember = useCallback(
-    (memberId: string) => {
+    async (memberId: string): Promise<boolean> => {
       const member = activeBusiness.team.find((m) => m.id === memberId);
       if (!member || member.role === 'Owner') {
         toast.error('Business Owner cannot be removed.');
-        return;
+        return false;
       }
+      const bizWsId = activeBusiness.id;
+
+      if (personalDataSource === 'mysql' && isNumericDbId(bizWsId)) {
+        if (!isNumericDbId(memberId)) {
+          toast.error('Cannot remove an unsynchronized member.');
+          return false;
+        }
+        try {
+          await financeApiClient.removeMember(bizWsId, memberId);
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : 'Failed to remove workspace member');
+          return false;
+        }
+      }
+
       updateActiveBusiness((company) => ({
         ...company,
         team: company.team.filter((m) => m.id !== memberId),
       }));
       toast.success(`Removed ${member.name} from ${activeBusiness.name}`);
-      void systemApiClient
-        .recordAuditEvent(
-          {
-            scope: 'business',
-            workspaceKey: `business:${activeBusiness.id}`,
-            workspaceName: activeBusiness.name,
-            currency: activeBusiness.currency,
-            actorRole: 'OWNER',
-          },
-          {
-            action: 'MEMBER_REMOVED',
-            severity: 'warning',
-            entityType: 'WorkspaceMember',
-            entityId: memberId,
-            summary: `Removed ${member.name} (${member.email}) from ${activeBusiness.name}.`,
-            metadata: { removedEmail: member.email, priorRole: member.role },
-          }
-        )
-        .catch(() => undefined);
+      return true;
     },
-    [
-      activeBusiness.currency,
-      activeBusiness.id,
-      activeBusiness.name,
-      activeBusiness.team,
-      updateActiveBusiness,
-    ]
+    [activeBusiness.id, activeBusiness.name, activeBusiness.team, personalDataSource, updateActiveBusiness]
   );
 
   const value: FinanceStoreValue = {
@@ -4013,7 +6406,12 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
     activeWorkspaceType,
     personalWorkspaceId,
     personalDataSource,
+    authChecking,
     personalLoading,
+    personalSyncError,
+    businessLoading,
+    businessSyncError,
+    hasBusinessWorkspaces,
     businesses: activeBusinesses,
     archivedBusinesses,
     activeBusinessId,
@@ -4031,6 +6429,8 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
     markEmailVerified,
     isAuthenticated,
     refreshPersonalWorkspace,
+    retryPersonalSync,
+    retryBusinessSync,
     completeAuthenticatedSignIn,
     signInDemo,
     signOutDemo,
@@ -4093,6 +6493,7 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
     markBillPaid,
     toggleBillAutopay,
     applySuggestedBudgetAction,
+    aiSending,
     sendAiPrompt,
     markAllNotificationsRead,
     markInvoicePaid,
@@ -4124,6 +6525,7 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
     updateBusinessBudget,
     deleteBusinessBudget,
     updateBusinessBudgetLimit,
+    businessAiSending,
     sendBusinessAiPrompt,
     inviteBusinessMember,
     acceptBusinessInvitation,

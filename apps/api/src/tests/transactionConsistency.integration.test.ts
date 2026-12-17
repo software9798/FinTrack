@@ -51,6 +51,10 @@ function createRollbackCapablePrismaAdapter(): { prisma: PrismaClient; hooks: Ad
     assets: [] as any[],
     liabilities: [] as any[],
     bills: [] as any[],
+    customers: [] as any[],
+    products: [] as any[],
+    invoices: [] as any[],
+    invoiceItems: [] as any[],
     payments: [] as any[],
     sessions: [] as any[],
     authTokens: [] as any[],
@@ -234,18 +238,30 @@ function createRollbackCapablePrismaAdapter(): { prisma: PrismaClient; hooks: Ad
     },
 
     workspace: {
-      findUnique: async ({ where }: any) => {
+      findUnique: async ({ where, include }: any) => {
         const ws = state.workspaces.find((w) => w.id === where.id);
-        return ws ? { ...ws } : null;
+        if (!ws) return null;
+        return {
+          ...ws,
+          ...(include?.business
+            ? { business: state.businesses.find((b) => b.workspaceId === ws.id) ?? null }
+            : {}),
+        };
       },
-      findFirst: async ({ where }: any) => {
+      findFirst: async ({ where, include }: any) => {
         const ws = state.workspaces.find(
           (w) =>
             (where.ownerId === undefined || w.ownerId === where.ownerId) &&
             (where.type === undefined || w.type === where.type) &&
             (where.isActive === undefined || w.isActive === where.isActive)
         );
-        return ws ? { ...ws } : null;
+        if (!ws) return null;
+        return {
+          ...ws,
+          ...(include?.business
+            ? { business: state.businesses.find((b) => b.workspaceId === ws.id) ?? null }
+            : {}),
+        };
       },
       create: async ({ data, include }: any) => {
         const now = new Date();
@@ -312,22 +328,54 @@ function createRollbackCapablePrismaAdapter(): { prisma: PrismaClient; hooks: Ad
             row.userId === where.workspaceId_userId.userId
         );
         if (!m) return null;
+        const ws = state.workspaces.find((w) => w.id === m.workspaceId) ?? null;
+        const includeBiz = Boolean(
+          typeof include?.workspace === 'object' && include.workspace?.include?.business
+        );
         return {
           ...m,
           ...(include?.workspace
-            ? { workspace: state.workspaces.find((w) => w.id === m.workspaceId) ?? null }
+            ? {
+                workspace: ws
+                  ? {
+                      ...ws,
+                      ...(includeBiz
+                        ? { business: state.businesses.find((b) => b.workspaceId === ws.id) ?? null }
+                        : {}),
+                    }
+                  : null,
+              }
             : {}),
         };
       },
-      findMany: async ({ where, include }: any) =>
-        state.members
+      findMany: async ({ where, include }: any) => {
+        const includeBiz = Boolean(
+          typeof include?.workspace === 'object' && include.workspace?.include?.business
+        );
+        return state.members
           .filter((m) => m.userId === where?.userId && m.status === 'ACTIVE')
-          .map((m) => ({
-            ...m,
-            ...(include?.workspace
-              ? { workspace: state.workspaces.find((w) => w.id === m.workspaceId) ?? null }
-              : {}),
-          })),
+          .map((m) => {
+            const ws = state.workspaces.find((w) => w.id === m.workspaceId) ?? null;
+            return {
+              ...m,
+              ...(include?.workspace
+                ? {
+                    workspace: ws
+                      ? {
+                          ...ws,
+                          ...(includeBiz
+                            ? {
+                                business:
+                                  state.businesses.find((b) => b.workspaceId === ws.id) ?? null,
+                              }
+                            : {}),
+                        }
+                      : null,
+                  }
+                : {}),
+            };
+          });
+      },
     },
 
     userSession: {
@@ -642,12 +690,137 @@ function createRollbackCapablePrismaAdapter(): { prisma: PrismaClient; hooks: Ad
       },
     },
 
+    business: {
+      findFirst: async ({ where }: any) =>
+        state.businesses.find(
+          (b) =>
+            (where?.workspaceId === undefined || b.workspaceId === where.workspaceId) &&
+            (where?.id === undefined || b.id === where.id)
+        ) ?? null,
+    },
+    customer: {
+      findMany: async ({ where }: any) =>
+        state.customers.filter((c) => !where?.workspaceId || c.workspaceId === where.workspaceId),
+      findFirst: async ({ where }: any) =>
+        state.customers.find(
+          (c) =>
+            (where?.id === undefined || c.id === where.id) &&
+            (where?.workspaceId === undefined || c.workspaceId === where.workspaceId)
+        ) ?? null,
+      create: async ({ data }: any) => {
+        const row = { id: nextId(), ...data, createdAt: new Date(), updatedAt: new Date() };
+        state.customers.push(row);
+        return { ...row };
+      },
+    },
+    product: {
+      findMany: async () => [],
+    },
+    invoice: {
+      findMany: async ({ where, include }: any) =>
+        state.invoices
+          .filter((i) => !where?.workspaceId || i.workspaceId === where.workspaceId)
+          .map((i) => ({
+            ...i,
+            ...(include?.customer
+              ? { customer: state.customers.find((c) => c.id === i.customerId) ?? null }
+              : {}),
+            ...(include?.items
+              ? { items: state.invoiceItems.filter((it) => it.invoiceId === i.id) }
+              : {}),
+            ...(include?.payments
+              ? { payments: state.payments.filter((p) => p.invoiceId === i.id) }
+              : {}),
+          })),
+      findFirst: async ({ where, include }: any) => {
+        const i = state.invoices.find(
+          (row) =>
+            (where?.id === undefined || row.id === where.id) &&
+            (where?.workspaceId === undefined || row.workspaceId === where.workspaceId)
+        );
+        if (!i) return null;
+        return {
+          ...i,
+          ...(include?.customer
+            ? { customer: state.customers.find((c) => c.id === i.customerId) ?? null }
+            : {}),
+          ...(include?.items
+            ? { items: state.invoiceItems.filter((it) => it.invoiceId === i.id) }
+            : {}),
+          ...(include?.payments
+            ? { payments: state.payments.filter((p) => p.invoiceId === i.id) }
+            : {}),
+        };
+      },
+      create: async ({ data, include }: any) => {
+        const now = new Date();
+        const row = {
+          id: nextId(),
+          workspaceId: data.workspaceId,
+          businessId: data.businessId,
+          customerId: data.customerId,
+          invoiceNumber: data.invoiceNumber,
+          issueDate: data.issueDate,
+          dueDate: data.dueDate,
+          status: data.status,
+          currencyCode: data.currencyCode ?? 'INR',
+          subtotal: roundMoney4(Number(data.subtotal)),
+          taxTotal: roundMoney4(Number(data.taxTotal ?? 0)),
+          discountTotal: roundMoney4(Number(data.discountTotal ?? 0)),
+          totalAmount: roundMoney4(Number(data.totalAmount)),
+          amountPaid: roundMoney4(Number(data.amountPaid ?? 0)),
+          balanceDue: roundMoney4(Number(data.balanceDue)),
+          notes: data.notes ?? null,
+          createdAt: now,
+          updatedAt: now,
+        };
+        state.invoices.push(row);
+        if (data.items?.create) {
+          for (const it of data.items.create) {
+            state.invoiceItems.push({ id: nextId(), invoiceId: row.id, ...it });
+          }
+        }
+        return {
+          ...row,
+          ...(include?.customer
+            ? { customer: state.customers.find((c) => c.id === row.customerId) ?? null }
+            : {}),
+          ...(include?.items
+            ? { items: state.invoiceItems.filter((it) => it.invoiceId === row.id) }
+            : {}),
+          ...(include?.payments ? { payments: [] } : {}),
+        };
+      },
+      update: async ({ where, data }: any) => {
+        const row = state.invoices.find((i) => i.id === where.id);
+        if (!row) throw new Error('Invoice not found');
+        Object.assign(row, data, { updatedAt: new Date() });
+        return { ...row };
+      },
+    },
     budget: { findMany: async () => [] },
     savingsGoal: { findMany: async () => [] },
     asset: { findMany: async () => [] },
     liability: { findMany: async () => [] },
     bill: { findMany: async () => [] },
-    payment: { findMany: async () => [] },
+    payment: {
+      findMany: async ({ where }: any) =>
+        state.payments
+          .filter((p) => !where?.workspaceId || p.workspaceId === where.workspaceId)
+          .map((p) => ({ ...p })),
+      create: async ({ data }: any) => {
+        const now = new Date();
+        const row = {
+          id: nextId(),
+          ...data,
+          amount: roundMoney4(Number(data.amount)),
+          createdAt: now,
+          updatedAt: now,
+        };
+        state.payments.push(row);
+        return { ...row };
+      },
+    },
 
     auditLog: {
       create: async ({ data }: any) => {
@@ -1029,6 +1202,129 @@ test('End-to-end production data persistence, atomic receipt confirmation, rollb
     assert.equal(reconClean.json.data.summary.accountsWithDrift, 0);
     assert.equal(reconClean.json.data.summary.documentIssuesCount, 0);
     assert.equal(reconClean.json.data.summary.transactionLinkIssuesCount, 0);
+    assert.equal(reconClean.json.data.summary.invoiceIssuesCount, 0);
+    assert.equal(reconClean.json.data.summary.paymentLinkIssuesCount, 0);
+    assert.equal(reconClean.json.data.dryRunRepairPlan.length, 0);
+
+    // 10B. Verify Business Invoice + Payment settlement + Overpayment rejection + Rollback + Reconciliation
+    const bizAccRes = await apiJson(server, 'POST', '/api/v1/accounts', {
+      cookie: cookieA2,
+      workspaceId: businessWsId,
+      body: {
+        name: 'ICICI Current',
+        institution: 'ICICI Bank',
+        accountType: 'BUSINESS_CURRENT',
+        openingBalance: 10000,
+        currencyCode: 'INR',
+      },
+    });
+    assert.equal(bizAccRes.status, 201);
+    const bizAccountId = bizAccRes.json.data.id;
+
+    const custRes = await apiJson(server, 'POST', '/api/v1/customers', {
+      cookie: cookieA2,
+      workspaceId: businessWsId,
+      body: {
+        name: 'Acme Buyer',
+        companyName: 'Acme Corp',
+        email: 'ap@acme.example',
+        currencyCode: 'INR',
+      },
+    });
+    assert.equal(custRes.status, 201);
+
+    const invRes = await apiJson(server, 'POST', '/api/v1/invoices', {
+      cookie: cookieA2,
+      workspaceId: businessWsId,
+      body: {
+        customerId: custRes.json.data.id,
+        invoiceNumber: 'INV-2026-9001',
+        issueDate: '2026-12-01',
+        dueDate: '2026-12-30',
+        status: 'SENT',
+        items: [{ description: 'Cloud Retainer', quantity: 1, unitPrice: 1000, taxRatePct: 18 }],
+      },
+    });
+    assert.equal(invRes.status, 201);
+    const invoiceId = invRes.json.data.id;
+    assert.equal(Number(invRes.json.data.totalAmount), 1180);
+
+    // Simulated mid-payment DB fault must roll back invoice amountPaid and payment row
+    hooks.failNextAccountUpdate = true;
+    const failedPay = await apiJson(server, 'POST', '/api/v1/payments', {
+      cookie: cookieA2,
+      workspaceId: businessWsId,
+      body: {
+        invoiceId,
+        accountId: bizAccountId,
+        direction: 'INBOUND',
+        paymentMethod: 'BANK_TRANSFER',
+        amount: 500,
+        paymentDate: '2026-12-05',
+      },
+    });
+    assert.equal(failedPay.status, 500);
+
+    const invAfterFail = await apiJson(server, 'GET', `/api/v1/invoices/${invoiceId}`, {
+      cookie: cookieA2,
+      workspaceId: businessWsId,
+    });
+    assert.equal(Number(invAfterFail.json.data.amountPaid), 0);
+    assert.equal(Number(invAfterFail.json.data.balanceDue), 1180);
+
+    // Valid partial payment + overpayment rejection + full settlement
+    const partialPay = await apiJson(server, 'POST', '/api/v1/payments', {
+      cookie: cookieA2,
+      workspaceId: businessWsId,
+      body: {
+        invoiceId,
+        accountId: bizAccountId,
+        direction: 'INBOUND',
+        paymentMethod: 'BANK_TRANSFER',
+        amount: 500,
+        paymentDate: '2026-12-05',
+      },
+    });
+    assert.equal(partialPay.status, 201);
+
+    const overPay = await apiJson(server, 'POST', '/api/v1/payments', {
+      cookie: cookieA2,
+      workspaceId: businessWsId,
+      body: {
+        invoiceId,
+        accountId: bizAccountId,
+        direction: 'INBOUND',
+        paymentMethod: 'BANK_TRANSFER',
+        amount: 900, // Exceeds remaining 680
+        paymentDate: '2026-12-06',
+      },
+    });
+    assert.equal(overPay.status, 400);
+
+    const finalPay = await apiJson(server, 'POST', '/api/v1/payments', {
+      cookie: cookieA2,
+      workspaceId: businessWsId,
+      body: {
+        invoiceId,
+        accountId: bizAccountId,
+        direction: 'INBOUND',
+        paymentMethod: 'UPI',
+        amount: 680,
+        paymentDate: '2026-12-07',
+      },
+    });
+    assert.equal(finalPay.status, 201);
+
+    const bizRecon = await apiJson(server, 'GET', '/api/v1/system/reconciliation', {
+      cookie: cookieA2,
+      workspaceId: businessWsId,
+    });
+    assert.equal(bizRecon.status, 200);
+    assert.equal(bizRecon.json.data.isConsistent, true);
+    assert.equal(bizRecon.json.data.summary.invoicesChecked, 1);
+    assert.equal(bizRecon.json.data.summary.paymentsChecked, 2);
+    assert.equal(bizRecon.json.data.summary.invoiceIssuesCount, 0);
+    assert.equal(bizRecon.json.data.summary.paymentLinkIssuesCount, 0);
 
     // Manually perturb test DB balance to verify read-only reconciliation detects drift WITHOUT mutating records
     const hdfcRow = hooks.accountsRef().find((a) => a.id.toString() === accountId);

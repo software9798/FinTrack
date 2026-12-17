@@ -354,10 +354,10 @@ export function AddTransactionDialog({
                   ))}
                 </select>
               ) : (
-                <div className="flex h-10 items-center justify-between rounded-xl border border-dashed border-amber-400/60 bg-amber-50/70 px-3 text-xs text-amber-800 dark:border-amber-400/30 dark:bg-amber-500/10 dark:text-amber-200">
-                  <span className="inline-flex items-center gap-1.5 truncate">
+                <div className="flex min-h-10 items-center justify-between gap-2 rounded-xl border border-dashed border-amber-400/60 bg-amber-50/70 px-3 py-1.5 text-xs text-amber-800 dark:border-amber-400/30 dark:bg-amber-500/10 dark:text-amber-200">
+                  <span className="flex min-w-0 items-center gap-1.5">
                     <Wallet className="h-3.5 w-3.5 shrink-0" />
-                    No personal account yet
+                    <span className="truncate">No account yet</span>
                   </span>
                   <button
                     type="button"
@@ -365,7 +365,7 @@ export function AddTransactionDialog({
                       onOpenChange(false);
                       navigate('/accounts');
                     }}
-                    className="ml-2 shrink-0 font-semibold text-violet-700 hover:underline dark:text-cyan-300 cursor-pointer"
+                    className="shrink-0 font-semibold text-violet-700 hover:underline dark:text-cyan-300 cursor-pointer"
                   >
                     Add Account
                   </button>

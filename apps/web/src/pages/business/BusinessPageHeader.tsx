@@ -75,10 +75,17 @@ export function getInvoiceStatusMeta(status: CompanyInvoiceStatus): {
 export function isSafeDisplayUrl(url?: string): boolean {
   if (!url) return false;
   const trimmed = url.trim();
+  if (trimmed.includes('..') || trimmed.includes('\\')) return false;
   if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
     return true;
   }
   if (/^data:application\/pdf;base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
+    return true;
+  }
+  if (/^\/uploads\/[a-zA-Z0-9/_\-.]+$/.test(trimmed)) {
+    return true;
+  }
+  if (/^\/api\/v1\/documents\/(signed\/[\w-]+|\d+\/(download|preview))$/.test(trimmed)) {
     return true;
   }
   try {

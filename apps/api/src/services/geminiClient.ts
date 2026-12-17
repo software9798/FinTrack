@@ -194,6 +194,34 @@ export function sanitizeUpstreamReason(err: unknown): string | undefined {
 }
 
 /**
+ * Neutralizes control characters and prompt-delimiter markers in untrusted metadata, filenames,
+ * and extracted document text before interpolation into LLM prompts or storage.
+ */
+export function sanitizePromptText(
+  raw: unknown,
+  maxLength = 500,
+  options: { preserveNewlines?: boolean } = {}
+): string {
+  if (typeof raw !== 'string') return '';
+  let text = raw
+    // Strip NUL and non-whitespace ASCII control characters
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, ' ')
+    // Neutralize markdown code-fence / XML role delimiters that attempt prompt escape
+    .replace(/```+/g, "'''")
+    .replace(/<\s*\/?\s*(?:system|instruction|instructions|prompt|assistant|developer|tool_call)\b[^>]*>/gi, '[delimiter]');
+
+  if (options.preserveNewlines) {
+    text = text.replace(/\r\n?/g, '\n').replace(/\t/g, ' ').replace(/\n{3,}/g, '\n\n');
+  } else {
+    text = text.replace(/[\r\n\t]+/g, ' ').replace(/\s{2,}/g, ' ');
+  }
+
+  const trimmed = text.trim();
+  if (trimmed.length <= maxLength) return trimmed;
+  return trimmed.slice(0, maxLength).trim();
+}
+
+/**
  * Timeout for conversational assistant & report explanation requests (kept separate from OCR and FastAPI).
  */
 export function resolveGeminiTimeoutMs(): number {

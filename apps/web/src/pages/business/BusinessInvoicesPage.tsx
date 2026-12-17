@@ -49,6 +49,7 @@ export function BusinessInvoicesPage() {
   const [activeTab, setActiveTab] = useState<'invoices' | 'payments'>('invoices');
   const [statusFilter, setStatusFilter] = useState<'all' | CompanyInvoiceStatus>('all');
   const [editingInvoice, setEditingInvoice] = useState<CompanyInvoice | null>(null);
+  const [submitting, setSubmitting] = useState(false);
 
   // Edit invoice form state
   const [editInvoiceNumber, setEditInvoiceNumber] = useState('');
@@ -133,24 +134,31 @@ export function BusinessInvoicesPage() {
     );
   };
 
-  const handleSaveEdit = (e: React.FormEvent) => {
+  const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingInvoice) return;
+    if (!editingInvoice || submitting) return;
     if (!editClientName.trim() || editLines.length === 0) {
       toast.error('Client name and at least one line item are required.');
       return;
     }
-    updateCompanyInvoice(editingInvoice.id, {
-      invoiceNumber: editInvoiceNumber.trim() || editingInvoice.invoiceNumber,
-      customerId: editCustomerId || undefined,
-      clientName: editClientName.trim(),
-      issueDate: editIssueDate,
-      dueDate: editDueDate,
-      discountTotal: Math.max(0, Number(editDiscount) || 0),
-      notes: editNotes.trim() || undefined,
-      items: editLines,
-    });
-    setEditingInvoice(null);
+    setSubmitting(true);
+    try {
+      const ok = await updateCompanyInvoice(editingInvoice.id, {
+        invoiceNumber: editInvoiceNumber.trim() || editingInvoice.invoiceNumber,
+        customerId: editCustomerId || undefined,
+        clientName: editClientName.trim(),
+        issueDate: editIssueDate,
+        dueDate: editDueDate,
+        discountTotal: Math.max(0, Number(editDiscount) || 0),
+        notes: editNotes.trim() || undefined,
+        items: editLines,
+      });
+      if (ok) {
+        setEditingInvoice(null);
+      }
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const handleDownloadPdf = (inv: CompanyInvoice) => {
@@ -703,10 +711,17 @@ export function BusinessInvoicesPage() {
             </div>
 
             <div className="flex justify-end gap-2">
-              <Button type="button" variant="ghost" onClick={() => setEditingInvoice(null)}>
+              <Button
+                type="button"
+                variant="ghost"
+                disabled={submitting}
+                onClick={() => setEditingInvoice(null)}
+              >
                 Cancel
               </Button>
-              <Button type="submit">Save Invoice</Button>
+              <Button type="submit" disabled={submitting}>
+                {submitting ? 'Saving...' : 'Save Invoice'}
+              </Button>
             </div>
           </form>
         </DialogContent>

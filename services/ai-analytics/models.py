@@ -3,9 +3,9 @@ from pydantic import BaseModel, Field
 
 
 class TransactionRecord(BaseModel):
-    id: str = Field(..., max_length=120)
-    date: str = Field(..., description="ISO YYYY-MM-DD")
-    amount: float = Field(..., ge=0)
+    id: str = Field(..., min_length=1, max_length=120)
+    date: str = Field(..., min_length=10, max_length=32, description="ISO YYYY-MM-DD")
+    amount: float = Field(..., ge=0, allow_inf_nan=False)
     type: Literal["income", "expense", "transfer"]
     category: str = Field(default="Uncategorized", max_length=120)
     merchant: str = Field(default="", max_length=160)
@@ -14,19 +14,19 @@ class TransactionRecord(BaseModel):
 
 
 class UpcomingObligation(BaseModel):
-    id: str = Field(..., max_length=120)
-    title: str = Field(..., max_length=160)
-    amount: float = Field(..., ge=0)
-    due_date: str
+    id: str = Field(..., min_length=1, max_length=120)
+    title: str = Field(..., min_length=1, max_length=160)
+    amount: float = Field(..., ge=0, allow_inf_nan=False)
+    due_date: str = Field(..., min_length=7, max_length=32)
     status: str = Field(default="upcoming", max_length=40)
 
 
 class BudgetRecord(BaseModel):
-    id: str = Field(..., max_length=120)
-    category: str = Field(..., max_length=120)
-    limit_amount: float = Field(..., ge=0)
-    spent_amount: float = Field(..., ge=0)
-    previous_spent: float = Field(default=0.0, ge=0)
+    id: str = Field(..., min_length=1, max_length=120)
+    category: str = Field(..., min_length=1, max_length=120)
+    limit_amount: float = Field(..., ge=0, allow_inf_nan=False)
+    spent_amount: float = Field(..., ge=0, allow_inf_nan=False)
+    previous_spent: float = Field(default=0.0, ge=0, allow_inf_nan=False)
 
 
 class AnalyticsPayload(BaseModel):
@@ -34,12 +34,12 @@ class AnalyticsPayload(BaseModel):
     workspace_name: str = Field(..., min_length=1, max_length=160)
     scope: Literal["personal", "business"]
     currency: str = Field(default="INR", min_length=3, max_length=8)
-    current_cash_balance: float = 0.0
+    current_cash_balance: float = Field(default=0.0, allow_inf_nan=False)
     horizon_months: int = Field(default=6, ge=1, le=12)
     transactions: List[TransactionRecord] = Field(default_factory=list, max_length=5000)
     upcoming_obligations: List[UpcomingObligation] = Field(default_factory=list, max_length=500)
     budgets: List[BudgetRecord] = Field(default_factory=list, max_length=200)
-    overdue_receivables: float = Field(default=0.0, ge=0)
+    overdue_receivables: float = Field(default=0.0, ge=0, allow_inf_nan=False)
 
 
 class ForecastMonthPoint(BaseModel):

@@ -25,6 +25,7 @@ import {
   buildBusinessRevenueExpenseSeries,
   computeBusinessProfitLoss,
 } from '../../utils/businessCalculations';
+import { buildSafeCsvRow } from '../../utils/csvExport';
 import { BusinessPageHeader, formatMoneyForCompany } from './BusinessPageHeader';
 
 const PERIOD_OPTIONS: { value: BusinessDateFilter; label: string }[] = [
@@ -55,25 +56,23 @@ export function BusinessProfitLossPage() {
   );
 
   const handleExportCsv = () => {
-    const rows: [string, string][] = [
+    const rows: [string, string | number][] = [
       ['Company', activeBusiness.name],
       ['Period', businessDateFilter],
       ['Currency', activeBusiness.currency],
-      ['Operating Revenue', String(pnl.revenue)],
-      ...pnl.revenueLines.map((r): [string, string] => [`  Revenue: ${r.category}`, String(r.amount)]),
-      ['Operating Expenses', String(pnl.expenses)],
-      ...pnl.expenseLines.map((e): [string, string] => [`  Expense: ${e.category}`, String(-e.amount)]),
-      ['Operating Profit (Revenue - Expenses)', String(pnl.operatingProfit)],
-      ['Adjustment: Other Income', String(pnl.adjustments.otherIncome)],
-      ['Adjustment: Depreciation', String(-pnl.adjustments.depreciation)],
-      ['Adjustment: Other Expense', String(-pnl.adjustments.otherExpense)],
-      ['Adjustment: Tax Provision', String(-pnl.adjustments.taxProvision)],
-      ['Net Profit', String(pnl.netProfit)],
-      ['Excluded Internal Transfers', String(pnl.excludedInternalTransferVolume)],
+      ['Operating Revenue', pnl.revenue],
+      ...pnl.revenueLines.map((r): [string, number] => [`  Revenue: ${r.category}`, r.amount]),
+      ['Operating Expenses', pnl.expenses],
+      ...pnl.expenseLines.map((e): [string, number] => [`  Expense: ${e.category}`, -e.amount]),
+      ['Operating Profit (Revenue - Expenses)', pnl.operatingProfit],
+      ['Adjustment: Other Income', pnl.adjustments.otherIncome],
+      ['Adjustment: Depreciation', -pnl.adjustments.depreciation],
+      ['Adjustment: Other Expense', -pnl.adjustments.otherExpense],
+      ['Adjustment: Tax Provision', -pnl.adjustments.taxProvision],
+      ['Net Profit', pnl.netProfit],
+      ['Excluded Internal Transfers', pnl.excludedInternalTransferVolume],
     ];
-    const csv = rows
-      .map(([k, v]) => `"${k.replace(/"/g, '""')}","${v.replace(/"/g, '""')}"`)
-      .join('\n');
+    const csv = rows.map(([k, v]) => buildSafeCsvRow([k, v])).join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');

@@ -50,11 +50,11 @@ services:
       # Google Gemini API key (server-side only; never exposed to Vercel frontend)
       - key: GEMINI_API_KEY
         sync: false
-      # Free-tier multimodal Gemini models (supports native PDF & image OCR; lightweight alternative: gemini-3.5-flash-lite)
+      # Free-tier multimodal Gemini models (supports native PDF & image OCR)
       - key: GEMINI_MODEL
-        value: gemini-4-hydrogen
+        value: gemini-3.5-flash
       - key: GEMINI_OCR_MODEL
-        value: gemini-4-hydrogen
+        value: gemini-3.5-flash-lite
       # Bounded timeout for Gemini chat/assistant requests (separate from OCR and Python analytics)
       - key: GEMINI_TIMEOUT_MS
         value: "25000"

@@ -28,11 +28,13 @@ const strongPasswordSchema = z
 
 const positiveMoney = z
   .number({ error: 'Amount must be a finite number.' })
+  .finite('Amount must be a finite number.')
   .positive('Amount must be greater than zero.')
   .max(999_999_999_999.9999, 'Amount exceeds DECIMAL(19,4) limit.');
 
 const nonNegativeMoney = z
   .number({ error: 'Amount must be a finite number.' })
+  .finite('Amount must be a finite number.')
   .min(0, 'Amount cannot be negative.')
   .max(999_999_999_999.9999, 'Amount exceeds DECIMAL(19,4) limit.');
 
@@ -552,6 +554,9 @@ export const createPaymentApiSchema = z
   })
   .refine((data) => Boolean(data.invoiceId || data.billId), {
     message: 'Payment must reference either an invoiceId or a billId.',
+  })
+  .refine((data) => !(data.invoiceId && data.billId), {
+    message: 'Payment cannot reference both an invoiceId and a billId simultaneously.',
   });
 
 // ============================================================================
@@ -1131,7 +1136,12 @@ export const businessSettingsUpdateSchema = z
     pan: z.string().trim().max(20).optional(),
     contactEmail: z.string().trim().email('Invalid business contact email.').max(191).or(z.literal('')).optional(),
     contactPhone: z.string().trim().max(32).optional(),
-    website: z.string().trim().max(200).optional(),
+    website: z
+      .string()
+      .trim()
+      .max(200)
+      .refine((v) => v === '' || /^https?:\/\//i.test(v), 'Website must be a valid http/https URL.')
+      .optional(),
     address: z.string().trim().max(300).optional(),
     city: z.string().trim().max(80).optional(),
     state: z.string().trim().max(80).optional(),

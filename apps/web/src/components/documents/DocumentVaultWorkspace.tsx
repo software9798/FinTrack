@@ -124,6 +124,9 @@ export function DocumentVaultWorkspace({ scope }: { scope: 'personal' | 'busines
     personalWorkspaceId,
     personalDataSource,
     refreshPersonalWorkspace,
+    retryBusinessSync,
+    hasBusinessWorkspaces,
+    setAddBusinessOpen,
     accounts,
     transactions,
     personalCategories,
@@ -136,11 +139,18 @@ export function DocumentVaultWorkspace({ scope }: { scope: 'personal' | 'busines
 
   const workspaceHeaders = useMemo<WorkspaceDocumentHeaders>(() => {
     if (scope === 'business') {
+      const authWorkspaceId =
+        personalDataSource === 'mysql' && /^[1-9]\d{0,19}$/.test(activeBusiness.id)
+          ? activeBusiness.id
+          : undefined;
       return {
         scope: 'business',
-        workspaceKey: `business:${activeBusiness.id}`,
+        workspaceKey: authWorkspaceId
+          ? `db:${authWorkspaceId}`
+          : `business:${activeBusiness.id}`,
         workspaceName: activeBusiness.name,
         currency: activeBusiness.currency || 'INR',
+        authWorkspaceId,
       };
     }
     const cleanEmail = user.email
@@ -256,6 +266,11 @@ export function DocumentVaultWorkspace({ scope }: { scope: 'personal' | 'busines
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const loadDocuments = useCallback(async () => {
+    if (scope === 'business' && !hasBusinessWorkspaces) {
+      setDocuments([]);
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     try {
       const data = await listWorkspaceDocuments(workspaceHeaders, {
@@ -271,7 +286,7 @@ export function DocumentVaultWorkspace({ scope }: { scope: 'personal' | 'busines
     } finally {
       setLoading(false);
     }
-  }, [categoryFilter, search, statusFilter, viewArchived, workspaceHeaders]);
+  }, [categoryFilter, hasBusinessWorkspaces, scope, search, statusFilter, viewArchived, workspaceHeaders]);
 
   useEffect(() => {
     void loadDocuments();
@@ -375,7 +390,7 @@ export function DocumentVaultWorkspace({ scope }: { scope: 'personal' | 'busines
       .join(' · ');
 
     if (scope === 'business') {
-      addBusinessTransaction({
+      const created = await addBusinessTransaction({
         date: payload.transactionDate,
         description: desc,
         counterparty: payload.merchantName,
@@ -385,6 +400,9 @@ export function DocumentVaultWorkspace({ scope }: { scope: 'personal' | 'busines
         accountName: payload.accountName,
         notes: txNotes,
       });
+      if (!created) {
+        throw new Error('Unable to create business transaction record.');
+      }
       const label = `${payload.transactionDate} · ${desc} (${formatMoney(payload.totalAmount, payload.currency)})`;
       return {
         transactionId: `biz-doc-${payload.document.id}`,
@@ -392,7 +410,7 @@ export function DocumentVaultWorkspace({ scope }: { scope: 'personal' | 'busines
       };
     }
 
-    addTransaction({
+    const created = await addTransaction({
       date: payload.transactionDate,
       description: desc,
       merchant: payload.merchantName,
@@ -404,6 +422,9 @@ export function DocumentVaultWorkspace({ scope }: { scope: 'personal' | 'busines
       workspace: 'personal',
       notes: txNotes,
     });
+    if (!created) {
+      throw new Error('Unable to create personal transaction record.');
+    }
     const label = `${payload.transactionDate} · ${desc} (${formatMoney(payload.totalAmount, payload.currency)})`;
     return {
       transactionId: `pers-doc-${payload.document.id}`,
@@ -490,8 +511,13 @@ export function DocumentVaultWorkspace({ scope }: { scope: 'personal' | 'busines
           : {}),
       });
 
-      // Also mirror attachment badge onto the client transaction store if matched
-      if (txMatch) {
+      if (workspaceHeaders.authWorkspaceId) {
+        if (scope === 'business') {
+          await retryBusinessSync();
+        } else {
+          await refreshPersonalWorkspace();
+        }
+      } else if (txMatch) {
         const attachmentPayload = {
           fileName: attachDoc.fileName,
           mimeType: attachDoc.mimeType,
@@ -499,9 +525,9 @@ export function DocumentVaultWorkspace({ scope }: { scope: 'personal' | 'busines
           storageUrl: updated.previewUrl,
         };
         if (scope === 'business') {
-          addBusinessTransactionAttachment(txMatch.id, attachmentPayload);
+          await addBusinessTransactionAttachment(txMatch.id, attachmentPayload);
         } else {
-          addTransactionAttachment(txMatch.id, attachmentPayload);
+          await addTransactionAttachment(txMatch.id, attachmentPayload);
         }
       }
 
@@ -538,6 +564,27 @@ export function DocumentVaultWorkspace({ scope }: { scope: 'personal' | 'busines
     }
     return Array.from(groups.entries()).sort((a, b) => b[0].localeCompare(a[0]));
   }, [documents]);
+
+  if (scope === 'business' && !hasBusinessWorkspaces) {
+    return (
+      <div className="flex flex-col items-center justify-center rounded-2xl border border-slate-200/80 bg-white px-6 py-16 text-center shadow-xs dark:border-violet-400/20 dark:bg-[#0E1430]">
+        <Building2 className="h-10 w-10 text-violet-500" />
+        <h2 className="mt-3 text-lg font-bold text-slate-900 dark:text-white">
+          Create a Business Workspace First
+        </h2>
+        <p className="mt-1 max-w-md text-xs text-slate-500 dark:text-slate-400">
+          Company receipts and purchase invoices are stored privately per company workspace.
+        </p>
+        <button
+          type="button"
+          onClick={() => setAddBusinessOpen(true)}
+          className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-violet-600 px-4 py-2 text-xs font-semibold text-white hover:bg-violet-500 cursor-pointer"
+        >
+          Create Business Workspace
+        </button>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">
@@ -1010,7 +1057,7 @@ export function DocumentVaultWorkspace({ scope }: { scope: 'personal' | 'busines
           void loadDocuments();
         }}
         onConfirmCreateRecord={handleConfirmCreateFinancialRecord}
-        onAtomicConfirmed={scope === 'personal' ? refreshPersonalWorkspace : undefined}
+        onAtomicConfirmed={scope === 'business' ? retryBusinessSync : refreshPersonalWorkspace}
       />
 
       {/* Secure Temporary Preview Modal */}

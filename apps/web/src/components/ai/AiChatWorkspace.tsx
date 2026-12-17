@@ -215,7 +215,9 @@ function SafeMarkdownBlock({ text }: { text: string }) {
 export interface AiChatWorkspaceProps {
   scope: AiWorkspaceScope;
   initialTab?: 'chat' | 'reports';
-  onApplyConfirmedAction?: (action: AiProposedAction) => void;
+  onApplyConfirmedAction?: (
+    action: AiProposedAction
+  ) => void | boolean | Promise<void | boolean>;
 }
 
 export function AiChatWorkspace({
@@ -332,11 +334,14 @@ export function AiChatWorkspace({
     toast.success(`Cleared AI chat history for ${workspaceName}.`);
   };
 
-  const handleConfirmAction = () => {
-    if (!pendingConfirmation) return;
+  const handleConfirmAction = async (): Promise<boolean> => {
+    if (!pendingConfirmation) return false;
     const { messageId, action } = pendingConfirmation;
     if (onApplyConfirmedAction) {
-      onApplyConfirmedAction(action);
+      const result = await onApplyConfirmedAction(action);
+      if (result === false) {
+        return false;
+      }
     }
     const updated = messages.map((m) =>
       m.id === messageId ? { ...m, actionApplied: true } : m
@@ -344,6 +349,7 @@ export function AiChatWorkspace({
     setMessages(updated);
     saveChatHistory(workspaceKey, updated);
     setPendingConfirmation(null);
+    return true;
   };
 
   const handleGenerateReport = async (kind: AiReportKind = selectedReportKind) => {

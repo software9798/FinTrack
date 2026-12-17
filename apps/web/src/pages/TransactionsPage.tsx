@@ -26,6 +26,7 @@ import {
 import { Input } from '../components/ui/input';
 import { useFinanceStore } from '../hooks/useFinanceStore';
 import type { Transaction } from '../types/finance';
+import { buildSafeCsvRow } from '../utils/csvExport';
 import { formatINR } from '../utils/financeCalculations';
 
 export function TransactionsPage() {
@@ -176,18 +177,20 @@ export function TransactionsPage() {
       'Amount (INR)',
       'Notes',
     ];
-    const rows = filtered.map((t) => [
-      t.date,
-      `"${t.description.replace(/"/g, '""')}"`,
-      `"${t.merchant.replace(/"/g, '""')}"`,
-      `"${t.category.replace(/"/g, '""')}"`,
-      `"${t.accountName.replace(/"/g, '""')}"`,
-      t.type,
-      t.status,
-      t.type === 'income' ? t.amount : -t.amount,
-      `"${(t.notes ?? '').replace(/"/g, '""')}"`,
-    ]);
-    const csv = [header.join(','), ...rows.map((r) => r.join(','))].join('\n');
+    const rows = filtered.map((t) =>
+      buildSafeCsvRow([
+        t.date,
+        t.description,
+        t.merchant,
+        t.category,
+        t.accountName,
+        t.type,
+        t.status,
+        t.type === 'income' ? t.amount : -t.amount,
+        t.notes ?? '',
+      ])
+    );
+    const csv = [buildSafeCsvRow(header), ...rows].join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -217,7 +220,7 @@ export function TransactionsPage() {
     }
   };
 
-  const handleAttachReceipt = (e: React.FormEvent) => {
+  const handleAttachReceipt = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!detailTx) return;
     if (attFileName.trim().length < 2) {
@@ -230,15 +233,17 @@ export function TransactionsPage() {
       setAttError('Receipt URL must start with https://, http://, or /uploads/.');
       return;
     }
-    addTransactionAttachment(detailTx.id, {
+    const saved = await addTransactionAttachment(detailTx.id, {
       fileName: attFileName.trim(),
       mimeType: cleanUrl.endsWith('.pdf') ? 'application/pdf' : 'image/jpeg',
       fileSizeBytes: 145000,
       storageUrl: cleanUrl,
     });
-    setAttFileName('');
-    setAttUrl('');
-    setAttError(null);
+    if (saved) {
+      setAttFileName('');
+      setAttUrl('');
+      setAttError(null);
+    }
   };
 
   const handleDetailFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -794,7 +799,7 @@ export function TransactionsPage() {
         confirmLabel="Archive Transaction"
         variant="destructive"
         onConfirm={() => {
-          if (archiveTarget) archiveTransaction(archiveTarget.id);
+          if (archiveTarget) return archiveTransaction(archiveTarget.id);
         }}
       />
     </div>

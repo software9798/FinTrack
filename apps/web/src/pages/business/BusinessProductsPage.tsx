@@ -32,6 +32,8 @@ export function BusinessProductsPage() {
 
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<BusinessProduct | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [togglingProductId, setTogglingProductId] = useState<string | null>(null);
 
   const [name, setName] = useState('');
   const [sku, setSku] = useState('');
@@ -83,8 +85,9 @@ export function BusinessProductsPage() {
     setFormOpen(true);
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     const price = Number(unitPrice);
     const tax = Number(gstRate);
     if (name.trim().length < 2 || sku.trim().length < 2) {
@@ -100,28 +103,43 @@ export function BusinessProductsPage() {
       return;
     }
 
-    if (editing) {
-      updateBusinessProduct(editing.id, {
-        sku: sku.trim().toUpperCase(),
-        name: name.trim(),
-        description: description.trim() || undefined,
-        type,
-        unitPrice: price,
-        gstRate: tax,
-        active,
-      });
-    } else {
-      addBusinessProduct({
-        sku: sku.trim().toUpperCase(),
-        name: name.trim(),
-        description: description.trim() || undefined,
-        type,
-        unitPrice: price,
-        gstRate: tax,
-        active,
-      });
+    setSubmitting(true);
+    try {
+      const ok = editing
+        ? await updateBusinessProduct(editing.id, {
+            sku: sku.trim().toUpperCase(),
+            name: name.trim(),
+            description: description.trim() || undefined,
+            type,
+            unitPrice: price,
+            gstRate: tax,
+            active,
+          })
+        : await addBusinessProduct({
+            sku: sku.trim().toUpperCase(),
+            name: name.trim(),
+            description: description.trim() || undefined,
+            type,
+            unitPrice: price,
+            gstRate: tax,
+            active,
+          });
+      if (ok) {
+        setFormOpen(false);
+      }
+    } finally {
+      setSubmitting(false);
     }
-    setFormOpen(false);
+  };
+
+  const handleToggleProduct = async (productId: string) => {
+    if (togglingProductId) return;
+    setTogglingProductId(productId);
+    try {
+      await toggleBusinessProductActive(productId);
+    } finally {
+      setTogglingProductId(null);
+    }
   };
 
   return (
@@ -252,7 +270,8 @@ export function BusinessProductsPage() {
                       <div className="inline-flex items-center gap-2">
                         <Switch
                           checked={prod.active}
-                          onCheckedChange={() => toggleBusinessProductActive(prod.id)}
+                          disabled={togglingProductId === prod.id}
+                          onCheckedChange={() => void handleToggleProduct(prod.id)}
                           aria-label={`Toggle active status for ${prod.name}`}
                         />
                         <span
@@ -397,10 +416,17 @@ export function BusinessProductsPage() {
             </label>
 
             <div className="flex justify-end gap-2 pt-2">
-              <Button type="button" variant="ghost" onClick={() => setFormOpen(false)}>
+              <Button
+                type="button"
+                variant="ghost"
+                disabled={submitting}
+                onClick={() => setFormOpen(false)}
+              >
                 Cancel
               </Button>
-              <Button type="submit">{editing ? 'Save Changes' : 'Add to Catalog'}</Button>
+              <Button type="submit" disabled={submitting}>
+                {submitting ? 'Saving...' : editing ? 'Save Changes' : 'Add to Catalog'}
+              </Button>
             </div>
           </form>
         </DialogContent>

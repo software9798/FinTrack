@@ -82,6 +82,7 @@ export function AssetsLiabilitiesPage() {
   const [editLiabInterest, setEditLiabInterest] = useState('');
   const [editLiabNotes, setEditLiabNotes] = useState('');
   const [editLiabError, setEditLiabError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
 
   const personalAssetAccounts = useMemo(
     () =>
@@ -119,8 +120,9 @@ export function AssetsLiabilitiesPage() {
     setAddAssetOpen(true);
   };
 
-  const handleCreateAsset = (e: React.FormEvent) => {
+  const handleCreateAsset = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     const parsed = createPersonalAssetSchema.safeParse({
       name: assetName,
       subCategory: assetType,
@@ -138,8 +140,13 @@ export function AssetsLiabilitiesPage() {
       setAssetErrors(next);
       return;
     }
-    addAsset(parsed.data);
-    setAddAssetOpen(false);
+    setSubmitting(true);
+    try {
+      const ok = await addAsset(parsed.data);
+      if (ok) setAddAssetOpen(false);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const handleOpenAddLiability = () => {
@@ -155,8 +162,9 @@ export function AssetsLiabilitiesPage() {
     setAddLiabilityOpen(true);
   };
 
-  const handleCreateLiability = (e: React.FormEvent) => {
+  const handleCreateLiability = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     const parsed = createPersonalLiabilitySchema.safeParse({
       name: liabName,
       subCategory: liabType,
@@ -177,8 +185,13 @@ export function AssetsLiabilitiesPage() {
       setLiabErrors(next);
       return;
     }
-    addLiability(parsed.data);
-    setAddLiabilityOpen(false);
+    setSubmitting(true);
+    try {
+      const ok = await addLiability(parsed.data);
+      if (ok) setAddLiabilityOpen(false);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const openEditAsset = (item: AssetLiabilityItem) => {
@@ -190,21 +203,26 @@ export function AssetsLiabilitiesPage() {
     setEditAssetError(null);
   };
 
-  const handleSaveAssetValuation = (e: React.FormEvent) => {
+  const handleSaveAssetValuation = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingAsset) return;
+    if (!editingAsset || submitting) return;
     const num = Number(editAssetVal);
     if (!Number.isFinite(num) || num < 0) {
       setEditAssetError('Enter a valid non-negative valuation.');
       return;
     }
-    updateAssetValuation(editingAsset.id, {
-      value: num,
-      valuationDate: editAssetDate || todayIso(),
-      liquidity: editAssetLiq,
-      notes: editAssetNotes.trim() || undefined,
-    });
-    setEditingAsset(null);
+    setSubmitting(true);
+    try {
+      const ok = await updateAssetValuation(editingAsset.id, {
+        value: num,
+        valuationDate: editAssetDate || todayIso(),
+        liquidity: editAssetLiq,
+        notes: editAssetNotes.trim() || undefined,
+      });
+      if (ok) setEditingAsset(null);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const openEditLiability = (item: AssetLiabilityItem) => {
@@ -217,9 +235,9 @@ export function AssetsLiabilitiesPage() {
     setEditLiabError(null);
   };
 
-  const handleSaveLiabilityBalance = (e: React.FormEvent) => {
+  const handleSaveLiabilityBalance = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingLiability) return;
+    if (!editingLiability || submitting) return;
     const num = Number(editLiabOut);
     if (!Number.isFinite(num) || num < 0) {
       setEditLiabError('Enter a valid non-negative outstanding balance.');
@@ -227,12 +245,17 @@ export function AssetsLiabilitiesPage() {
     }
     const rate =
       editLiabInterest.trim() !== '' ? Number(editLiabInterest) : undefined;
-    updateLiabilityBalance(editingLiability.id, {
-      outstandingAmount: num,
-      interestRate: rate !== undefined && Number.isFinite(rate) ? rate : undefined,
-      notes: editLiabNotes.trim() || undefined,
-    });
-    setEditingLiability(null);
+    setSubmitting(true);
+    try {
+      const ok = await updateLiabilityBalance(editingLiability.id, {
+        outstandingAmount: num,
+        interestRate: rate !== undefined && Number.isFinite(rate) ? rate : undefined,
+        notes: editLiabNotes.trim() || undefined,
+      });
+      if (ok) setEditingLiability(null);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -669,11 +692,14 @@ export function AssetsLiabilitiesPage() {
               <Button
                 type="button"
                 variant="ghost"
+                disabled={submitting}
                 onClick={() => setAddAssetOpen(false)}
               >
                 Cancel
               </Button>
-              <Button type="submit">Add Asset</Button>
+              <Button type="submit" disabled={submitting}>
+                {submitting ? 'Adding...' : 'Add Asset'}
+              </Button>
             </div>
           </form>
         </DialogContent>
@@ -835,11 +861,14 @@ export function AssetsLiabilitiesPage() {
               <Button
                 type="button"
                 variant="ghost"
+                disabled={submitting}
                 onClick={() => setAddLiabilityOpen(false)}
               >
                 Cancel
               </Button>
-              <Button type="submit">Add Liability</Button>
+              <Button type="submit" disabled={submitting}>
+                {submitting ? 'Adding...' : 'Add Liability'}
+              </Button>
             </div>
           </form>
         </DialogContent>
@@ -934,11 +963,14 @@ export function AssetsLiabilitiesPage() {
               <Button
                 type="button"
                 variant="ghost"
+                disabled={submitting}
                 onClick={() => setEditingAsset(null)}
               >
                 Cancel
               </Button>
-              <Button type="submit">Update Valuation</Button>
+              <Button type="submit" disabled={submitting}>
+                {submitting ? 'Updating...' : 'Update Valuation'}
+              </Button>
             </div>
           </form>
         </DialogContent>
@@ -1018,11 +1050,14 @@ export function AssetsLiabilitiesPage() {
               <Button
                 type="button"
                 variant="ghost"
+                disabled={submitting}
                 onClick={() => setEditingLiability(null)}
               >
                 Cancel
               </Button>
-              <Button type="submit">Save Balance</Button>
+              <Button type="submit" disabled={submitting}>
+                {submitting ? 'Saving...' : 'Save Balance'}
+              </Button>
             </div>
           </form>
         </DialogContent>
@@ -1039,10 +1074,9 @@ export function AssetsLiabilitiesPage() {
         onConfirm={() => {
           if (!deleteTarget) return;
           if (deleteTarget.kind === 'asset') {
-            deleteAsset(deleteTarget.id);
-          } else {
-            deleteLiability(deleteTarget.id);
+            return deleteAsset(deleteTarget.id);
           }
+          return deleteLiability(deleteTarget.id);
         }}
       />
     </div>

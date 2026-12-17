@@ -28,6 +28,7 @@ const PROMPT_ICONS = {
 export function AiAssistantCard() {
   const {
     aiMessages,
+    aiSending,
     sendAiPrompt,
     applySuggestedBudgetAction,
     navigate,
@@ -38,11 +39,12 @@ export function AiAssistantCard() {
     .reverse()
     .find((m) => m.role === 'assistant');
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!input.trim()) return;
-    sendAiPrompt(input);
+    const prompt = input.trim();
+    if (!prompt || aiSending) return;
     setInput('');
+    await sendAiPrompt(prompt);
   };
 
   return (
@@ -54,8 +56,14 @@ export function AiAssistantCard() {
           <h2 className="truncate text-sm font-semibold tracking-tight text-slate-900 dark:text-white sm:text-base">
             AI Finance Assistant
           </h2>
-          <span className="hidden sm:inline whitespace-nowrap text-xs font-medium text-emerald-600 dark:text-emerald-400">
-            · Ready
+          <span
+            className={`hidden sm:inline whitespace-nowrap text-xs font-medium ${
+              aiSending
+                ? 'text-violet-600 dark:text-cyan-400'
+                : 'text-emerald-600 dark:text-emerald-400'
+            }`}
+          >
+            {aiSending ? '· Thinking...' : '· Ready'}
           </span>
         </div>
         <button
@@ -115,7 +123,7 @@ export function AiAssistantCard() {
                     type="button"
                     disabled={latestAssistant.action.applied}
                     onClick={() =>
-                      applySuggestedBudgetAction(
+                      void applySuggestedBudgetAction(
                         latestAssistant.id,
                         latestAssistant.action!
                       )
@@ -148,8 +156,9 @@ export function AiAssistantCard() {
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => sendAiPrompt(item.label)}
-                  className="flex items-center gap-2 rounded-xl border border-violet-200/80 bg-white/80 px-3 py-2 text-left text-xs font-medium text-slate-700 transition-all hover:border-violet-400 hover:bg-violet-50 hover:text-violet-900 dark:border-violet-400/25 dark:bg-[#191F4A]/70 dark:text-slate-200 dark:hover:border-violet-400/60 dark:hover:bg-violet-500/20 dark:hover:text-white cursor-pointer"
+                  disabled={aiSending}
+                  onClick={() => void sendAiPrompt(item.label)}
+                  className="flex items-center gap-2 rounded-xl border border-violet-200/80 bg-white/80 px-3 py-2 text-left text-xs font-medium text-slate-700 transition-all hover:border-violet-400 hover:bg-violet-50 hover:text-violet-900 disabled:opacity-50 dark:border-violet-400/25 dark:bg-[#191F4A]/70 dark:text-slate-200 dark:hover:border-violet-400/60 dark:hover:bg-violet-500/20 dark:hover:text-white cursor-pointer"
                 >
                   <Icon className="h-3.5 w-3.5 shrink-0 text-violet-500 dark:text-cyan-400" />
                   <span className="line-clamp-2 leading-snug">{item.label}</span>
@@ -161,22 +170,26 @@ export function AiAssistantCard() {
       </div>
 
       {/* Bottom Chat Input Bar */}
-      <form onSubmit={handleSubmit} className="mt-4 flex items-center gap-2">
+      <form onSubmit={(e) => void handleSubmit(e)} className="mt-4 flex items-center gap-2">
         <div className="relative flex-1">
           <Sparkles className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-violet-400" />
           <input
             type="text"
             aria-label="Ask AI Finance Assistant"
             value={input}
+            disabled={aiSending}
             onChange={(e) => setInput(e.target.value)}
-            placeholder="Ask me anything about your finances..."
-            className="h-11 w-full rounded-full border border-violet-200 bg-white/95 pl-10 pr-4 text-sm text-slate-900 placeholder:text-slate-400 focus:border-violet-500 focus:outline-none focus:ring-2 focus:ring-violet-500/35 dark:border-violet-400/30 dark:bg-[#0D122E]/90 dark:text-white dark:placeholder:text-slate-400"
+            placeholder={
+              aiSending ? 'Analyzing your live workspace...' : 'Ask me anything about your finances...'
+            }
+            className="h-11 w-full rounded-full border border-violet-200 bg-white/95 pl-10 pr-4 text-sm text-slate-900 placeholder:text-slate-400 focus:border-violet-500 focus:outline-none focus:ring-2 focus:ring-violet-500/35 disabled:opacity-60 dark:border-violet-400/30 dark:bg-[#0D122E]/90 dark:text-white dark:placeholder:text-slate-400"
           />
         </div>
         <button
           type="submit"
+          disabled={aiSending || !input.trim()}
           aria-label="Send message to AI Assistant"
-          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-violet-500 to-purple-600 text-white shadow-[0_6px_18px_rgba(139,92,246,0.45)] transition-transform hover:scale-105 hover:from-violet-400 hover:to-purple-500 active:scale-95 cursor-pointer"
+          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-violet-500 to-purple-600 text-white shadow-[0_6px_18px_rgba(139,92,246,0.45)] transition-transform hover:scale-105 hover:from-violet-400 hover:to-purple-500 active:scale-95 disabled:opacity-50 cursor-pointer"
         >
           <Send className="h-4 w-4" />
         </button>

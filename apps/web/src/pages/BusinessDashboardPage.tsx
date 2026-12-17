@@ -1,5 +1,5 @@
 import React from 'react';
-import { Building2, Calendar, FilePlus2, Plus } from 'lucide-react';
+import { AlertTriangle, Building2, Calendar, FilePlus2, Plus, RefreshCw } from 'lucide-react';
 import { BusinessAiAssistantCard } from '../components/business/BusinessAiAssistantCard';
 import { BusinessAiInsightsCard } from '../components/business/BusinessAiInsightsCard';
 import { BusinessExpenseBreakdownCard } from '../components/business/BusinessExpenseBreakdownCard';
@@ -25,11 +25,69 @@ const DATE_FILTERS: { id: BusinessDateFilter; label: string }[] = [
 export function BusinessDashboardPage() {
   const {
     activeBusiness,
+    hasBusinessWorkspaces,
+    businessLoading,
+    businessSyncError,
+    retryBusinessSync,
     businessDateFilter,
     setBusinessDateFilter,
     setAddBusinessTxOpen,
     setAddInvoiceOpen,
+    setAddBusinessOpen,
   } = useFinanceStore();
+
+  if (!hasBusinessWorkspaces) {
+    return (
+      <div className="space-y-5">
+        {businessSyncError && (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50/90 px-4 py-3 text-xs text-amber-950 dark:border-amber-500/40 dark:bg-amber-500/12 dark:text-amber-100"
+          >
+            <div className="flex items-center gap-2.5">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-500" />
+              <span>
+                <strong>Business Workspace Sync Issue:</strong> {businessSyncError}
+              </span>
+            </div>
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={businessLoading}
+              onClick={() => void retryBusinessSync()}
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${businessLoading ? 'animate-spin' : ''}`} />
+              Retry Sync
+            </Button>
+          </div>
+        )}
+
+        <div className="flex flex-col items-center justify-center rounded-2xl border border-slate-200/80 bg-white px-6 py-16 text-center shadow-xs dark:border-violet-400/20 dark:bg-[#0E1430]">
+          <span className="flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-violet-600 via-purple-600 to-indigo-600 text-white shadow-[0_6px_20px_rgba(124,58,237,0.45)]">
+            {businessLoading ? (
+              <RefreshCw className="h-6 w-6 animate-spin" />
+            ) : (
+              <Building2 className="h-6 w-6" />
+            )}
+          </span>
+          <h1 className="mt-4 text-xl font-bold text-slate-900 dark:text-white">
+            {businessLoading ? 'Loading Business Workspaces...' : 'No Business Workspace Yet'}
+          </h1>
+          <p className="mt-1.5 max-w-md text-sm text-slate-500 dark:text-slate-400">
+            {businessLoading
+              ? 'Synchronizing your company accounts, invoices, and business ledger from the database.'
+              : 'Create a dedicated company workspace to manage business bank accounts, invoices, vendor bills, GST reports, and isolated AI insights.'}
+          </p>
+          {!businessLoading && (
+            <Button className="mt-5" onClick={() => setAddBusinessOpen(true)}>
+              <Plus className="h-4 w-4" />
+              Create Business Workspace
+            </Button>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-5">
@@ -47,6 +105,12 @@ export function BusinessDashboardPage() {
               <span className="inline-flex items-center rounded-lg border border-emerald-500/35 bg-emerald-500/12 px-2.5 py-0.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
                 Business Workspace
               </span>
+              {businessLoading && (
+                <span className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 dark:text-slate-400">
+                  <RefreshCw className="h-3 w-3 animate-spin text-violet-500" />
+                  Syncing
+                </span>
+              )}
             </div>
             <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
               Business Finance Dashboard · {activeBusiness.industry}
@@ -104,6 +168,29 @@ export function BusinessDashboardPage() {
           </Button>
         </div>
       </div>
+
+      {businessSyncError && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50/90 px-4 py-3 text-xs text-amber-950 dark:border-amber-500/40 dark:bg-amber-500/12 dark:text-amber-100"
+        >
+          <div className="flex items-center gap-2.5">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-amber-500" />
+            <span>
+              <strong>Business Workspace Sync Issue:</strong> {businessSyncError}
+            </span>
+          </div>
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={businessLoading}
+            onClick={() => void retryBusinessSync()}
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${businessLoading ? 'animate-spin' : ''}`} />
+            Retry Sync
+          </Button>
+        </div>
+      )}
 
       {/* Row 1: Business AI Assistant + 5-Card KPI Cluster (Cash Balance, Revenue, Expenses, Net Profit, Health) */}
       <section className="grid grid-cols-1 gap-5 xl:grid-cols-12">

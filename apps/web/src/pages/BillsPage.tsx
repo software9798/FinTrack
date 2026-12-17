@@ -72,6 +72,8 @@ export function BillsPage() {
   // Pay Bill modal state
   const [payAccountId, setPayAccountId] = useState('');
   const [paymentMethod, setPaymentMethod] = useState('UPI');
+  const [submitting, setSubmitting] = useState(false);
+  const [togglingBillId, setTogglingBillId] = useState<string | null>(null);
 
   const activePersonalAccounts = useMemo(
     () => accounts.filter((a) => a.workspace === 'personal' && !a.archived),
@@ -119,8 +121,9 @@ export function BillsPage() {
     setAddOpen(true);
   };
 
-  const handleCreateBill = (e: React.FormEvent) => {
+  const handleCreateBill = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     const parsed = createPersonalBillSchema.safeParse({
       title,
       provider,
@@ -140,8 +143,13 @@ export function BillsPage() {
       setErrors(next);
       return;
     }
-    addBill(parsed.data);
-    setAddOpen(false);
+    setSubmitting(true);
+    try {
+      const ok = await addBill(parsed.data);
+      if (ok) setAddOpen(false);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const openEdit = (bill: BillReminder) => {
@@ -155,9 +163,9 @@ export function BillsPage() {
     setEditError(null);
   };
 
-  const handleSaveEdit = (e: React.FormEvent) => {
+  const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingBill) return;
+    if (!editingBill || submitting) return;
     const numericAmount = Number(editAmount);
     if (editTitle.trim().length < 2 || editProvider.trim().length < 2) {
       setEditError('Bill title and provider must be at least 2 characters.');
@@ -167,15 +175,20 @@ export function BillsPage() {
       setEditError('Amount must be greater than ₹0.');
       return;
     }
-    editBill(editingBill.id, {
-      title: editTitle,
-      provider: editProvider,
-      amount: numericAmount,
-      dueDate: editDueDate,
-      autopay: editAutopay,
-      notes: editNotes.trim() || undefined,
-    });
-    setEditingBill(null);
+    setSubmitting(true);
+    try {
+      const ok = await editBill(editingBill.id, {
+        title: editTitle,
+        provider: editProvider,
+        amount: numericAmount,
+        dueDate: editDueDate,
+        autopay: editAutopay,
+        notes: editNotes.trim() || undefined,
+      });
+      if (ok) setEditingBill(null);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const openPayModal = (bill: BillReminder) => {
@@ -185,14 +198,29 @@ export function BillsPage() {
     setPaymentMethod('UPI');
   };
 
-  const handleRecordPayment = (e: React.FormEvent) => {
+  const handleRecordPayment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!payTarget) return;
-    markBillPaid(payTarget.id, {
-      accountId: payAccountId || undefined,
-      paymentMethod,
-    });
-    setPayTarget(null);
+    if (!payTarget || submitting) return;
+    setSubmitting(true);
+    try {
+      const ok = await markBillPaid(payTarget.id, {
+        accountId: payAccountId || undefined,
+        paymentMethod,
+      });
+      if (ok) setPayTarget(null);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleToggleAutopay = async (billId: string) => {
+    if (togglingBillId) return;
+    setTogglingBillId(billId);
+    try {
+      await toggleBillAutopay(billId);
+    } finally {
+      setTogglingBillId(null);
+    }
   };
 
   return (
@@ -389,8 +417,9 @@ export function BillsPage() {
                           role="switch"
                           aria-checked={bill.autopay}
                           aria-label={`Toggle autopay for ${bill.title}`}
-                          onClick={() => toggleBillAutopay(bill.id)}
-                          className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors cursor-pointer ${
+                          disabled={togglingBillId === bill.id}
+                          onClick={() => void handleToggleAutopay(bill.id)}
+                          className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors cursor-pointer disabled:opacity-60 ${
                             bill.autopay
                               ? 'bg-emerald-500'
                               : 'bg-slate-300 dark:bg-white/15'
@@ -618,10 +647,12 @@ export function BillsPage() {
             </div>
 
             <div className="flex justify-end gap-2 pt-2">
-              <Button type="button" variant="ghost" onClick={() => setAddOpen(false)}>
+              <Button type="button" variant="ghost" disabled={submitting} onClick={() => setAddOpen(false)}>
                 Cancel
               </Button>
-              <Button type="submit">Add Bill</Button>
+              <Button type="submit" disabled={submitting}>
+                {submitting ? 'Adding...' : 'Add Bill'}
+              </Button>
             </div>
           </form>
         </DialogContent>
@@ -718,11 +749,14 @@ export function BillsPage() {
               <Button
                 type="button"
                 variant="ghost"
+                disabled={submitting}
                 onClick={() => setEditingBill(null)}
               >
                 Cancel
               </Button>
-              <Button type="submit">Save Changes</Button>
+              <Button type="submit" disabled={submitting}>
+                {submitting ? 'Saving...' : 'Save Changes'}
+              </Button>
             </div>
           </form>
         </DialogContent>
@@ -792,11 +826,14 @@ export function BillsPage() {
               <Button
                 type="button"
                 variant="ghost"
+                disabled={submitting}
                 onClick={() => setPayTarget(null)}
               >
                 Cancel
               </Button>
-              <Button type="submit">Confirm Payment</Button>
+              <Button type="submit" disabled={submitting}>
+                {submitting ? 'Processing...' : 'Confirm Payment'}
+              </Button>
             </div>
           </form>
         </DialogContent>
@@ -811,7 +848,7 @@ export function BillsPage() {
         confirmLabel="Delete Bill"
         variant="destructive"
         onConfirm={() => {
-          if (deleteTarget) deleteBill(deleteTarget.id);
+          if (deleteTarget) return deleteBill(deleteTarget.id);
         }}
       />
     </div>

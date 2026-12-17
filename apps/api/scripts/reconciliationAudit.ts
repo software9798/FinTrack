@@ -49,6 +49,10 @@ async function main(): Promise<void> {
   }
 
   const inconsistentCount = reports.filter((r) => !r.isConsistent).length;
+  const totalDryRunRepairActions = reports.reduce(
+    (sum, r) => sum + r.dryRunRepairPlan.length,
+    0
+  );
 
   console.log(
     JSON.stringify(
@@ -58,6 +62,7 @@ async function main(): Promise<void> {
         workspacesAudited: reports.length,
         consistentWorkspaces: reports.length - inconsistentCount,
         inconsistentWorkspaces: inconsistentCount,
+        totalDryRunRepairActions,
         reports,
       },
       null,
