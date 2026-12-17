@@ -16,6 +16,7 @@ import type { TimeframeFilter } from '../../types/finance';
 import {
   buildIncomeExpenseSeries,
   formatINR,
+  roundMoney,
 } from '../../utils/financeCalculations';
 import { Button } from '../ui/button';
 import { Card } from '../ui/card';
@@ -35,7 +36,16 @@ export function IncomeExpenseChartCard() {
     [transactions, timeframe]
   );
 
-  const latest = series[series.length - 1];
+  const summary = useMemo(() => {
+    const income = roundMoney(series.reduce((sum, point) => sum + point.income, 0));
+    const expenses = roundMoney(series.reduce((sum, point) => sum + point.expenses, 0));
+    return {
+      income,
+      expenses,
+      savings: roundMoney(income - expenses),
+    };
+  }, [series]);
+
   const gridColor =
     theme === 'dark' ? 'rgba(148, 163, 200, 0.14)' : 'rgba(100, 116, 139, 0.15)';
   const axisText = theme === 'dark' ? '#94A3C8' : '#64748B';
@@ -78,26 +88,26 @@ export function IncomeExpenseChartCard() {
         </div>
       </div>
 
-      {/* Inline Legend & Latest Figures */}
+      {/* Inline Legend & Period Totals */}
       <div className="mb-3 flex flex-wrap items-center gap-x-5 gap-y-1 text-xs">
         <span className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
           <span className="h-2.5 w-2.5 rounded-full bg-emerald-400" aria-hidden="true" />
           Income:{' '}
           <strong className="font-mono text-slate-900 dark:text-white tabular-nums">
-            {formatINR(latest?.income ?? 0)}
+            {formatINR(summary.income)}
           </strong>
         </span>
         <span className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
           <span className="h-2.5 w-2.5 rounded-full bg-purple-500" aria-hidden="true" />
           Expenses:{' '}
           <strong className="font-mono text-slate-900 dark:text-white tabular-nums">
-            {formatINR(latest?.expenses ?? 0)}
+            {formatINR(summary.expenses)}
           </strong>
         </span>
         <span className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
           Net Saved:{' '}
           <strong className="font-mono text-emerald-600 dark:text-cyan-400 tabular-nums">
-            {formatINR(latest?.savings ?? 0, { showSign: true })}
+            {formatINR(summary.savings, { showSign: true })}
           </strong>
         </span>
       </div>

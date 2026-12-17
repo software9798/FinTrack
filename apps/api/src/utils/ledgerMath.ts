@@ -25,10 +25,87 @@ export function roundMoney4(value: number): number {
 }
 
 /**
+ * Converts a stripped Prisma Decimal plain object ({ s, e, d }) into a decimal string.
+ */
+export function decodeDecimalSedObject(value: unknown): string | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return null;
+  }
+  const rec = value as Record<string, unknown>;
+  if (
+    !('s' in rec) ||
+    !('e' in rec) ||
+    !('d' in rec) ||
+    (rec.s !== 1 && rec.s !== -1) ||
+    typeof rec.e !== 'number' ||
+    !Number.isInteger(rec.e) ||
+    !Array.isArray(rec.d) ||
+    rec.d.length === 0 ||
+    !rec.d.every(
+      (w) => typeof w === 'number' && Number.isInteger(w) && w >= 0 && w < 10_000_000
+    )
+  ) {
+    return null;
+  }
+  const first = String(rec.d[0]);
+  const rest = rec.d
+    .slice(1)
+    .map((w) => String(w).padStart(7, '0'))
+    .join('');
+  const digits = (first + rest).replace(/0+$/, '') || '0';
+  if (digits === '0') {
+    return '0';
+  }
+  let formatted: string;
+  if (rec.e + 1 <= 0) {
+    formatted = `0.${'0'.repeat(-(rec.e + 1))}${digits}`;
+  } else if (rec.e + 1 >= digits.length) {
+    formatted = `${digits}${'0'.repeat(rec.e + 1 - digits.length)}`;
+  } else {
+    formatted = `${digits.slice(0, rec.e + 1)}.${digits.slice(rec.e + 1)}`;
+  }
+  return rec.s === -1 ? `-${formatted}` : formatted;
+}
+
+/**
  * Converts a Decimal-like or numeric value to a finite JS number.
  */
-export function toMoneyNumber(value: number | string | { toString: () => string }): number {
-  const num = typeof value === 'number' ? value : Number(value.toString());
+export function toMoneyNumber(
+  value:
+    | number
+    | string
+    | { toString: () => string }
+    | { s: number; e: number; d: number[] }
+): number {
+  let num: number;
+  if (typeof value === 'number') {
+    num = value;
+  } else if (typeof value === 'string') {
+    const trimmed = value.trim();
+    num = trimmed.length > 0 ? Number(trimmed) : NaN;
+  } else if (
+    typeof value === 'object' &&
+    value !== null &&
+    'toFixed' in value &&
+    typeof (value as { toFixed?: unknown }).toFixed === 'function' &&
+    typeof value.toString === 'function'
+  ) {
+    num = Number(value.toString());
+  } else {
+    const decoded = decodeDecimalSedObject(value);
+    if (decoded !== null) {
+      num = Number(decoded);
+    } else if (
+      typeof value === 'object' &&
+      value !== null &&
+      typeof value.toString === 'function' &&
+      value.toString !== Object.prototype.toString
+    ) {
+      num = Number(value.toString());
+    } else {
+      num = NaN;
+    }
+  }
   if (!Number.isFinite(num)) {
     throw new BadRequestError('Invalid monetary amount.');
   }

@@ -108,6 +108,11 @@ export function NetWorthSummaryCard() {
           <p className="mt-1 font-mono text-lg font-bold text-slate-900 dark:text-white tabular-nums">
             {formatINR(netWorth.totalAssets)}
           </p>
+          {netWorth.investmentBalance !== 0 && (
+            <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+              Incl. Investments: {formatINR(netWorth.investmentBalance)}
+            </p>
+          )}
           <MiniSparkline
             points={
               netWorth.totalAssets > 0

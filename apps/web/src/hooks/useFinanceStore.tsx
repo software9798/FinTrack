@@ -75,8 +75,27 @@ import {
   computeNetWorthSummary,
   computeSpendingBreakdown,
   formatINR,
+  parseMonetaryValue,
+  parseOptionalMonetaryValue,
   roundMoney,
 } from '../utils/financeCalculations';
+import {
+  mapApiAccount,
+  mapApiBusinessAccount,
+  mapApiBusinessBill,
+  mapApiBusinessBudget,
+  mapApiBusinessParty,
+  mapApiBusinessPayment,
+  mapApiBusinessProduct,
+  mapApiBusinessTransaction,
+  mapApiCategory,
+  mapApiCompanyInvoice,
+  mapApiTransaction,
+  mapPersonalDashboardPayload,
+  normalizeBusinessCurrency,
+  toApiBusinessAccountType,
+  toApiPaymentMethod,
+} from '../utils/apiMappers';
 import {
   classifyCompanyInvoiceStatus,
   computeBusinessBudgetsLive,
@@ -293,431 +312,12 @@ function buildUserInitials(name: string): string {
     .toUpperCase();
 }
 
-function mapApiAccountType(t: string): FinancialAccount['accountType'] {
-  switch (t) {
-    case 'CASH':
-      return 'cash';
-    case 'SAVINGS':
-      return 'savings';
-    case 'CREDIT_CARD':
-      return 'credit';
-    case 'INVESTMENT':
-      return 'investment';
-    default:
-      return 'checking';
-  }
-}
-
-function mapApiAccount(a: Record<string, unknown>): FinancialAccount {
-  return {
-    id: String(a.id),
-    name: String(a.name),
-    institution: String(a.institution),
-    accountType: mapApiAccountType(String(a.accountType)),
-    maskedNumber: String(a.maskedNumber || '••••'),
-    openingBalance: Number(a.openingBalance || 0),
-    balance: Number(a.currentBalance ?? a.openingBalance ?? 0),
-    changePercent: 0,
-    workspace: 'personal',
-    currency: String(a.currencyCode || 'INR') === 'INR' ? 'INR' : 'INR',
-    archived: a.isActive === false,
-  };
-}
-
-function mapApiCategory(c: Record<string, unknown>): PersonalCategory {
-  return {
-    id: String(c.id),
-    name: String(c.name),
-    kind: String(c.kind) === 'INCOME' ? 'income' : 'expense',
-    colorHex: String(c.colorHex || '#8B5CF6'),
-    isSystem: Boolean(c.isSystem),
-  };
-}
-
-function mapApiTransaction(t: Record<string, unknown>): Transaction {
-  const directAttachments: TransactionReceipt[] = Array.isArray(t.attachments)
-    ? (t.attachments as Record<string, unknown>[]).map((att) => ({
-        id: String(att.id),
-        fileName: String(att.fileName),
-        mimeType: String(att.mimeType),
-        fileSizeBytes: Number(att.fileSizeBytes || 0),
-        storageUrl: String(att.storageUrl),
-        createdAt: String(att.createdAt || new Date().toISOString()),
-      }))
-    : [];
-
-  const resolveDocUrl = (doc: Record<string, unknown>): string => {
-    const raw = typeof doc.storageUrl === 'string' ? doc.storageUrl.trim() : '';
-    if (
-      /^https?:\/\//i.test(raw) ||
-      (/^\/uploads\/[a-zA-Z0-9/_\-.]+$/.test(raw) && !raw.includes('..')) ||
-      (/^\/api\/v1\/documents\/(signed\/[\w-]+|\d+\/(download|preview))$/.test(raw) &&
-        !raw.includes('..'))
-    ) {
-      return raw;
-    }
-    return `/api/v1/documents/${String(doc.id)}/download`;
-  };
-
-  const linkedDocs: TransactionReceipt[] = Array.isArray(t.receiptDocuments)
-    ? (t.receiptDocuments as Record<string, unknown>[]).map((doc) => ({
-        id: `doc-${String(doc.id)}`,
-        fileName: String(doc.fileName),
-        mimeType: String(doc.mimeType),
-        fileSizeBytes: Number(doc.fileSizeBytes || 0),
-        storageUrl: resolveDocUrl(doc),
-        createdAt: String(doc.createdAt || new Date().toISOString()),
-      }))
-    : [];
-
-  const seenUrls = new Set<string>();
-  const combinedAttachments: TransactionReceipt[] = [];
-  for (const item of [...directAttachments, ...linkedDocs]) {
-    const key = `${item.fileName}:${item.storageUrl}`;
-    if (!seenUrls.has(key)) {
-      seenUrls.add(key);
-      combinedAttachments.push(item);
-    }
-  }
-
-  return {
-    id: String(t.id),
-    date: String(t.transactionDate).slice(0, 10),
-    description: String(t.description),
-    merchant: String(t.counterparty || t.description),
-    category: String((t.category as { name?: string } | null)?.name || 'Others'),
-    amount: Number(t.amount || 0),
-    type: String(t.type) === 'INCOME' ? 'income' : 'expense',
-    accountId: String(t.accountId),
-    accountName: String((t.account as { name?: string } | null)?.name || 'Account'),
-    workspace: 'personal',
-    status: String(t.status) === 'VOID' ? 'archived' : 'cleared',
-    isInternalTransfer: Boolean(t.isInternalTransfer),
-    notes: t.notes ? String(t.notes) : undefined,
-    attachments: combinedAttachments,
-  };
-}
-
 const DEFAULT_USER_PROFILE: typeof DEMO_DATA_METADATA.user = {
   name: 'FinTrack Account',
   email: '',
   plan: 'FinTrack Workspace',
   initials: 'FT',
 };
-
-const VALID_BUSINESS_CURRENCIES: BusinessCurrency[] = ['INR', 'USD', 'EUR', 'GBP'];
-
-function normalizeBusinessCurrency(raw: unknown): BusinessCurrency {
-  const upper = String(raw || 'INR').trim().toUpperCase() as BusinessCurrency;
-  return VALID_BUSINESS_CURRENCIES.includes(upper) ? upper : 'INR';
-}
-
-function mapApiBusinessAccountType(raw: unknown): BusinessAccount['accountType'] {
-  switch (String(raw || 'BUSINESS_CURRENT').toUpperCase()) {
-    case 'BUSINESS_RESERVE':
-      return 'reserve';
-    case 'MERCHANT':
-      return 'merchant';
-    case 'CASH':
-      return 'cash';
-    case 'CREDIT_CARD':
-      return 'corporate_card';
-    default:
-      return 'current';
-  }
-}
-
-function toApiBusinessAccountType(t: BusinessAccount['accountType']): string {
-  switch (t) {
-    case 'reserve':
-      return 'BUSINESS_RESERVE';
-    case 'merchant':
-      return 'MERCHANT';
-    case 'cash':
-      return 'CASH';
-    case 'corporate_card':
-      return 'CREDIT_CARD';
-    default:
-      return 'BUSINESS_CURRENT';
-  }
-}
-
-function mapApiBusinessAccount(a: Record<string, unknown>, companyId: string): BusinessAccount {
-  return {
-    id: String(a.id),
-    companyId,
-    name: String(a.name || 'Operating Account'),
-    bankName: String(a.institution || 'Corporate Bank'),
-    accountType: mapApiBusinessAccountType(a.accountType),
-    maskedNumber: String(a.maskedNumber || '••••'),
-    openingBalance: Number(a.openingBalance || 0),
-    balance: Number(a.currentBalance ?? a.openingBalance ?? 0),
-    changePercent: 0,
-    archived: a.isActive === false,
-  };
-}
-
-function mapApiBusinessTransaction(
-  t: Record<string, unknown>,
-  companyId: string
-): BusinessTransaction {
-  const rawType = String(t.type || 'EXPENSE').toUpperCase();
-  const isTransfer = Boolean(t.isInternalTransfer) || rawType === 'TRANSFER';
-  const attachments: BusinessAttachment[] = Array.isArray(t.attachments)
-    ? (t.attachments as Record<string, unknown>[]).map((att) => ({
-        id: String(att.id),
-        fileName: String(att.fileName),
-        mimeType: String(att.mimeType),
-        fileSizeBytes: Number(att.fileSizeBytes || 0),
-        storageUrl: String(att.storageUrl),
-        uploadedAt: String(att.createdAt || new Date().toISOString()).slice(0, 10),
-      }))
-    : [];
-  const linkedDocs: BusinessAttachment[] = Array.isArray(t.receiptDocuments)
-    ? (t.receiptDocuments as Record<string, unknown>[]).map((doc) => {
-        const raw = typeof doc.storageUrl === 'string' ? doc.storageUrl.trim() : '';
-        const safeUrl =
-          /^https?:\/\//i.test(raw) ||
-          (/^\/uploads\/[a-zA-Z0-9/_\-.]+$/.test(raw) && !raw.includes('..')) ||
-          (/^\/api\/v1\/documents\/(signed\/[\w-]+|\d+\/(download|preview))$/.test(raw) &&
-            !raw.includes('..'))
-            ? raw
-            : `/api/v1/documents/${String(doc.id)}/download`;
-        return {
-          id: `doc-${String(doc.id)}`,
-          fileName: String(doc.fileName),
-          mimeType: String(doc.mimeType),
-          fileSizeBytes: Number(doc.fileSizeBytes || 0),
-          storageUrl: safeUrl,
-          uploadedAt: String(doc.createdAt || new Date().toISOString()).slice(0, 10),
-        };
-      })
-    : [];
-
-  const date = String(t.transactionDate || new Date().toISOString()).slice(0, 10);
-  return {
-    id: String(t.id),
-    companyId,
-    date,
-    dateLabel: date,
-    description: String(t.description || ''),
-    counterparty: String(t.counterparty || t.description || ''),
-    category: isTransfer
-      ? 'Internal Transfer'
-      : String((t.category as { name?: string } | null)?.name || 'Others'),
-    amount: Number(t.amount || 0),
-    type: isTransfer ? 'transfer' : rawType === 'INCOME' ? 'income' : 'expense',
-    accountId: t.accountId ? String(t.accountId) : undefined,
-    accountName: String((t.account as { name?: string } | null)?.name || 'Business Account'),
-    isInternalTransfer: isTransfer,
-    status: String(t.status || 'CLEARED').toUpperCase() === 'PENDING' ? 'pending' : 'cleared',
-    notes: t.notes ? String(t.notes) : undefined,
-    attachments: [...attachments, ...linkedDocs],
-  };
-}
-
-function mapApiPaymentMethod(raw: unknown): BusinessPaymentMethod {
-  switch (String(raw || 'BANK_TRANSFER').toUpperCase()) {
-    case 'UPI':
-      return 'UPI';
-    case 'CARD':
-      return 'Card';
-    case 'CASH':
-      return 'Cash';
-    case 'CHEQUE':
-      return 'Cheque';
-    case 'GATEWAY':
-      return 'Gateway';
-    default:
-      return 'Bank Transfer';
-  }
-}
-
-function toApiPaymentMethod(
-  method?: BusinessPaymentMethod
-): 'BANK_TRANSFER' | 'UPI' | 'CARD' | 'CASH' | 'CHEQUE' | 'GATEWAY' {
-  switch (method) {
-    case 'UPI':
-      return 'UPI';
-    case 'Card':
-      return 'CARD';
-    case 'Cash':
-      return 'CASH';
-    case 'Cheque':
-      return 'CHEQUE';
-    case 'Gateway':
-      return 'GATEWAY';
-    default:
-      return 'BANK_TRANSFER';
-  }
-}
-
-function mapApiBusinessParty(
-  p: Record<string, unknown>,
-  role: 'customer' | 'vendor',
-  companyId: string
-): BusinessParty {
-  return {
-    id: String(p.id),
-    companyId,
-    name: String(p.name || ''),
-    organization: String(p.companyName || p.name || ''),
-    email: String(p.email || ''),
-    phone: p.phone ? String(p.phone) : undefined,
-    address: p.billingAddress ? String(p.billingAddress) : undefined,
-    paymentTermsDays: p.paymentTermsDays !== undefined ? Number(p.paymentTermsDays) : undefined,
-    role,
-    gstin: String(p.taxId || 'Unregistered'),
-    volume: Number(role === 'customer' ? p.totalBilled ?? 0 : p.totalPurchased ?? 0),
-    status: p.isActive === false ? 'pending' : 'active',
-  };
-}
-
-function mapApiBusinessProduct(p: Record<string, unknown>, companyId: string): BusinessProduct {
-  const rawType = String(p.itemType || 'SERVICE').toUpperCase();
-  return {
-    id: String(p.id),
-    companyId,
-    sku: String(p.sku || ''),
-    name: String(p.name || ''),
-    description: p.description ? String(p.description) : undefined,
-    type: rawType === 'PRODUCT' ? 'Product' : rawType === 'SUBSCRIPTION' ? 'SaaS' : 'Service',
-    unitPrice: Number(p.unitPrice || 0),
-    monthlyUnits: 0,
-    gstRate: Number(p.taxRatePct || 0),
-    active: p.isActive !== false,
-  };
-}
-
-function mapApiCompanyInvoice(inv: Record<string, unknown>, companyId: string): CompanyInvoice {
-  const customer = inv.customer as Record<string, unknown> | undefined;
-  const rawStatus = String(inv.computedStatus || inv.status || 'SENT').toUpperCase();
-  const status: CompanyInvoice['status'] =
-    rawStatus === 'PAID'
-      ? 'paid'
-      : rawStatus === 'PARTIALLY_PAID'
-        ? 'partially_paid'
-        : rawStatus === 'OVERDUE'
-          ? 'overdue'
-          : 'unpaid';
-  const dueDate = String(inv.dueDate || '').slice(0, 10);
-  const items: InvoiceLineItem[] = Array.isArray(inv.items)
-    ? (inv.items as Record<string, unknown>[]).map((it, idx) => ({
-        id: String(it.id ?? `li-${idx}`),
-        productId: it.productId ? String(it.productId) : undefined,
-        description: String(it.description || ''),
-        quantity: Number(it.quantity || 1),
-        unitPrice: Number(it.unitPrice || 0),
-        taxRatePct: Number(it.taxRatePct || 0),
-        lineTotal: Number(it.lineTotal || 0),
-      }))
-    : [];
-
-  return {
-    id: String(inv.id),
-    companyId,
-    invoiceNumber: String(inv.invoiceNumber || ''),
-    customerId: inv.customerId ? String(inv.customerId) : undefined,
-    clientName: String(customer?.companyName || customer?.name || 'Customer'),
-    clientEmail: customer?.email ? String(customer.email) : undefined,
-    clientGstin: customer?.taxId ? String(customer.taxId) : undefined,
-    clientAddress: customer?.billingAddress ? String(customer.billingAddress) : undefined,
-    issueDate: String(inv.issueDate || '').slice(0, 10),
-    dueDate,
-    dueLabel:
-      status === 'paid'
-        ? 'Paid in full'
-        : status === 'partially_paid'
-          ? 'Partially Paid'
-          : status === 'overdue'
-            ? 'Overdue'
-            : `Due ${dueDate}`,
-    items,
-    subtotal: Number(inv.subtotal || 0),
-    discountTotal: Number(inv.discountTotal || 0),
-    taxTotal: Number(inv.taxTotal || 0),
-    amount: Number(inv.totalAmount || 0),
-    amountPaid: Number(inv.amountPaid || 0),
-    balanceDue: Number(inv.balanceDue || 0),
-    status,
-    notes: inv.notes ? String(inv.notes) : undefined,
-  };
-}
-
-function mapApiBusinessPayment(p: Record<string, unknown>, companyId: string): BusinessPayment {
-  const inv = p.invoice as { invoiceNumber?: string } | null | undefined;
-  const bill = p.bill as { title?: string; providerName?: string } | null | undefined;
-  const acc = p.account as { name?: string } | null | undefined;
-  return {
-    id: String(p.id),
-    companyId,
-    invoiceId: p.invoiceId ? String(p.invoiceId) : undefined,
-    billId: p.billId ? String(p.billId) : undefined,
-    referenceLabel: String(inv?.invoiceNumber || bill?.title || p.referenceNo || 'Payment'),
-    counterparty: String(bill?.providerName || p.notes || 'Counterparty'),
-    direction: String(p.direction || 'INBOUND').toUpperCase() === 'OUTBOUND' ? 'outbound' : 'inbound',
-    amount: Number(p.amount || 0),
-    date: String(p.paymentDate || '').slice(0, 10),
-    method: mapApiPaymentMethod(p.paymentMethod),
-    accountName: String(acc?.name || 'Business Account'),
-    referenceNo: p.referenceNo ? String(p.referenceNo) : undefined,
-    notes: p.notes ? String(p.notes) : undefined,
-  };
-}
-
-function mapApiBusinessBill(b: Record<string, unknown>, companyId: string): BusinessBill {
-  const dueDate = String(b.dueDate || '').slice(0, 10);
-  const rawStatus = String(b.computedStatus || b.status || 'UPCOMING').toLowerCase();
-  const status: BusinessBill['status'] =
-    rawStatus === 'paid'
-      ? 'paid'
-      : rawStatus === 'overdue'
-        ? 'overdue'
-        : rawStatus === 'due_soon'
-          ? 'due_soon'
-          : 'upcoming';
-  const meta = computeBillDueMeta(dueDate, status);
-  const vendor = b.vendor as { name?: string; companyName?: string } | null | undefined;
-  const cat = b.category as { name?: string } | null | undefined;
-  const acc = b.account as { name?: string } | null | undefined;
-  return {
-    id: String(b.id),
-    companyId,
-    vendorId: b.vendorId ? String(b.vendorId) : undefined,
-    entryType: String(b.entryType || 'VENDOR_BILL').toUpperCase() === 'PURCHASE' ? 'purchase' : 'vendor_bill',
-    referenceNo: b.referenceNo ? String(b.referenceNo) : undefined,
-    title: String(b.title || ''),
-    vendorName: String(vendor?.companyName || vendor?.name || b.providerName || 'Vendor'),
-    category: String(cat?.name || 'Purchases'),
-    dueDate,
-    dueLabel: meta.dueLabel,
-    amount: Number(b.amount || 0),
-    status: meta.status,
-    autopay: Boolean(b.autopay),
-    paidDate: b.paidAt ? String(b.paidAt).slice(0, 10) : undefined,
-    paidAccountName: acc?.name ? String(acc.name) : undefined,
-    notes: b.notes ? String(b.notes) : undefined,
-  };
-}
-
-function mapApiBusinessBudget(b: Record<string, unknown>, companyId: string): BusinessBudget {
-  const rawScope = String(b.scope || 'OPERATING').toLowerCase() as BusinessBudget['scope'];
-  const validScope: BusinessBudget['scope'] =
-    rawScope === 'department' || rawScope === 'operating' || rawScope === 'project' || rawScope === 'revenue_target'
-      ? rawScope
-      : 'operating';
-  const cat = b.category as { name?: string } | null | undefined;
-  return {
-    id: String(b.id),
-    companyId,
-    name: String(b.name || ''),
-    scope: validScope,
-    scopeLabel: String(b.scopeLabel || b.name || 'Operating'),
-    category: String(cat?.name || 'Others'),
-    monthlyLimit: Number(b.limitAmount || 0),
-    spent: Number(b.actualAmount || 0),
-  };
-}
 
 function mapApiMemberRole(raw: unknown): 'Owner' | 'Admin' | 'Accountant' | 'Employee' {
   switch (String(raw || 'EMPLOYEE').toUpperCase()) {
@@ -1222,114 +822,48 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
   const loadPersonalWorkspaceFromApi = useCallback(
     async (workspaceId: string): Promise<void> => {
       const epoch = ++personalSyncEpochRef.current;
-      const [dash, fullTransactions] = await Promise.all([
+      const [dashSettled, txSettled] = await Promise.allSettled([
         financeApiClient.getPersonalDashboard(workspaceId),
         fetchAllPersonalTransactions(workspaceId),
       ]);
       if (epoch !== personalSyncEpochRef.current) return;
+
+      if (dashSettled.status === 'rejected') {
+        throw dashSettled.reason instanceof Error
+          ? dashSettled.reason
+          : new Error('Failed to load personal finance dashboard.');
+      }
+
+      const dash = dashSettled.value;
       if (!dash.data) {
         throw new Error('Personal workspace dashboard payload was empty.');
       }
-      const d = dash.data as Record<string, unknown>;
 
-      if (Array.isArray(d.accounts)) {
-        setAccounts((d.accounts as Record<string, unknown>[]).map(mapApiAccount));
+      const mapped = mapPersonalDashboardPayload(dash.data as Record<string, unknown>);
+
+      setAccounts(mapped.accounts);
+      if (mapped.categories.length > 0) {
+        setPersonalCategories(mapped.categories);
       }
-      if (Array.isArray(d.categories) && d.categories.length > 0) {
-        setPersonalCategories((d.categories as Record<string, unknown>[]).map(mapApiCategory));
-      }
+      setRawBudgets(mapped.budgets);
+      setGoals(mapped.goals);
+      setAssetsLiabilities(mapped.assetsLiabilities);
+      setBills(mapped.bills);
 
-      setTransactions(fullTransactions);
-
-      if (Array.isArray(d.budgets)) {
-        setRawBudgets(
-          (d.budgets as Record<string, unknown>[]).map((b) => ({
-            id: String(b.id),
-            category: String((b.category as { name?: string } | null)?.name || b.name),
-            month: String(b.periodStart).slice(0, 7),
-            monthlyLimit: Number(b.limitAmount || 0),
-            alertThresholdPct: Number(b.alertThresholdPct || 80),
-          }))
+      if (txSettled.status === 'fulfilled') {
+        setTransactions(txSettled.value);
+        setPersonalSyncError(null);
+      } else {
+        // Preserve dashboard recent transactions and balances while surfacing partial sync failure
+        setTransactions(mapped.recentTransactions);
+        const txErrMsg =
+          txSettled.reason instanceof Error
+            ? txSettled.reason.message
+            : 'Unable to fetch full transaction ledger.';
+        setPersonalSyncError(
+          `Dashboard balances loaded, but full transaction history failed to sync: ${txErrMsg}`
         );
       }
-      if (Array.isArray(d.goals)) {
-        setGoals(
-          (d.goals as Record<string, unknown>[]).map((g) => ({
-            id: String(g.id),
-            title: String(g.title),
-            targetAmount: Number(g.targetAmount || 0),
-            currentAmount: Number(g.currentAmount || 0),
-            deadline: String(g.targetDate).slice(0, 10),
-            category: String(g.category || 'travel') as SavingsGoal['category'],
-            monthlyContribution: Number(g.monthlyContribution || 0),
-            featured: Boolean(g.featured),
-            status: String(g.status || 'ACTIVE').toLowerCase() as SavingsGoal['status'],
-          }))
-        );
-      }
-      const loadedAssets: AssetLiabilityItem[] = Array.isArray(d.assets)
-        ? (d.assets as Record<string, unknown>[]).map((a) => ({
-            id: String(a.id),
-            name: String(a.name),
-            kind: 'asset',
-            subCategory: String(a.assetType || 'OTHER'),
-            value: Number(a.currentValue || 0),
-            valuationDate: String(a.valuationDate || '').slice(0, 10),
-            notes: a.notes ? String(a.notes) : undefined,
-            changePercent: 0,
-            liquidity: String(a.liquidity || 'Medium') as 'High' | 'Medium' | 'Low',
-          }))
-        : [];
-      const loadedLiabilities: AssetLiabilityItem[] = Array.isArray(d.liabilities)
-        ? (d.liabilities as Record<string, unknown>[]).map((l) => ({
-            id: String(l.id),
-            name: String(l.name),
-            kind: 'liability',
-            subCategory: String(l.liabilityType || 'LOAN'),
-            value: Number(l.outstandingBalance || 0),
-            principalAmount: Number(l.principalAmount || 0),
-            interestRate: l.interestRate !== null ? Number(l.interestRate) : undefined,
-            lenderName: l.lenderName ? String(l.lenderName) : undefined,
-            dueDate: l.dueDate ? String(l.dueDate).slice(0, 10) : undefined,
-            notes: l.notes ? String(l.notes) : undefined,
-            changePercent: 0,
-            liquidity: 'Low',
-          }))
-        : [];
-      setAssetsLiabilities([...loadedAssets, ...loadedLiabilities]);
-
-      if (Array.isArray(d.bills)) {
-        setBills(
-          (d.bills as Record<string, unknown>[]).map((b) => {
-            const dueDate = String(b.dueDate).slice(0, 10);
-            const rawStatus = String(b.computedStatus || b.status || 'UPCOMING').toLowerCase();
-            const status: BillReminder['status'] =
-              rawStatus === 'paid'
-                ? 'paid'
-                : rawStatus === 'overdue'
-                  ? 'overdue'
-                  : rawStatus === 'due_soon'
-                    ? 'due_soon'
-                    : 'upcoming';
-            const meta = computeBillDueMeta(dueDate, status);
-            return {
-              id: String(b.id),
-              title: String(b.title),
-              provider: String(b.providerName),
-              category: 'Other',
-              amount: Number(b.amount || 0),
-              dueDate,
-              dueLabel: meta.dueLabel,
-              status: meta.status,
-              recurrence: String(b.recurrence || 'MONTHLY').toLowerCase() as BillReminder['recurrence'],
-              autopay: Boolean(b.autopay),
-              paidAt: b.paidAt ? String(b.paidAt) : undefined,
-              notes: b.notes ? String(b.notes) : undefined,
-            };
-          })
-        );
-      }
-      setPersonalSyncError(null);
     },
     [fetchAllPersonalTransactions]
   );
@@ -1954,7 +1488,14 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
         setPersonalDataSource('mysql');
 
         await Promise.all([
-          loadPersonalWorkspaceFromApi(personalWs.id),
+          loadPersonalWorkspaceFromApi(personalWs.id).catch((personalErr) => {
+            const msg =
+              personalErr instanceof Error
+                ? personalErr.message
+                : 'Failed to synchronize personal finance workspace.';
+            setPersonalSyncError(msg);
+            toast.error(msg);
+          }),
           loadBusinessWorkspacesFromApi().catch((bizErr) => {
             setBusinessSyncError(
               bizErr instanceof Error ? bizErr.message : 'Failed to synchronize business workspaces.'
@@ -2542,7 +2083,7 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
           const serverAccount = rawRow.account as { id?: string; currentBalance?: unknown } | undefined;
           const nextBalance =
             serverAccount && serverAccount.currentBalance !== undefined
-              ? Number(serverAccount.currentBalance)
+              ? parseMonetaryValue(serverAccount.currentBalance, 'account.currentBalance')
               : roundMoney(
                   targetAccount.balance + (input.type === 'income' ? cleanAmount : -cleanAmount)
                 );
@@ -2775,7 +2316,11 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
             id: String(rawAtt.id ?? `att-${Date.now()}`),
             fileName: String(rawAtt.fileName ?? cleanPayload.fileName),
             mimeType: String(rawAtt.mimeType ?? cleanPayload.mimeType),
-            fileSizeBytes: Number(rawAtt.fileSizeBytes ?? cleanPayload.fileSizeBytes),
+            fileSizeBytes: parseOptionalMonetaryValue(
+              rawAtt.fileSizeBytes,
+              cleanPayload.fileSizeBytes,
+              'attachment.fileSizeBytes'
+            ),
             storageUrl: String(rawAtt.storageUrl ?? cleanPayload.storageUrl),
             createdAt: String(rawAtt.createdAt ?? new Date().toISOString()),
           };
@@ -2868,8 +2413,16 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
             id: String(raw.id),
             category: String((raw.category as { name?: string } | null)?.name || input.category),
             month: String(raw.periodStart || periodStart).slice(0, 7),
-            monthlyLimit: Number(raw.limitAmount ?? cleanLimit),
-            alertThresholdPct: Number(raw.alertThresholdPct ?? alertPct),
+            monthlyLimit: parseOptionalMonetaryValue(
+              raw.limitAmount,
+              cleanLimit,
+              'budget.limitAmount'
+            ),
+            alertThresholdPct: parseOptionalMonetaryValue(
+              raw.alertThresholdPct,
+              alertPct,
+              'budget.alertThresholdPct'
+            ),
           };
           setRawBudgets((prev) => [created, ...prev]);
           toast.success(
@@ -3028,11 +2581,19 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
           const created: SavingsGoal = {
             id: String(raw.id),
             title: String(raw.title ?? input.title.trim()),
-            targetAmount: Number(raw.targetAmount ?? target),
-            currentAmount: Number(raw.currentAmount ?? current),
+            targetAmount: parseOptionalMonetaryValue(raw.targetAmount, target, 'goal.targetAmount'),
+            currentAmount: parseOptionalMonetaryValue(
+              raw.currentAmount,
+              current,
+              'goal.currentAmount'
+            ),
             deadline: String(raw.targetDate ?? input.deadline).slice(0, 10),
             category: String(raw.category ?? input.category) as SavingsGoal['category'],
-            monthlyContribution: Number(raw.monthlyContribution ?? monthly),
+            monthlyContribution: parseOptionalMonetaryValue(
+              raw.monthlyContribution,
+              monthly,
+              'goal.monthlyContribution'
+            ),
             status: String(raw.status || (current >= target ? 'COMPLETED' : 'ACTIVE')).toLowerCase() as SavingsGoal['status'],
             featured: Boolean(raw.featured ?? featured),
           };
@@ -3282,7 +2843,7 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
             name: String(raw.name ?? cleanName),
             kind: 'asset',
             subCategory: String(raw.assetType ?? input.subCategory.trim()),
-            value: Number(raw.currentValue ?? cleanValue),
+            value: parseOptionalMonetaryValue(raw.currentValue, cleanValue, 'asset.currentValue'),
             liquidity: String(raw.liquidity ?? input.liquidity) as 'High' | 'Medium' | 'Low',
             valuationDate: String(raw.valuationDate ?? input.valuationDate).slice(0, 10),
             notes: raw.notes ? String(raw.notes) : cleanNotes,
@@ -3444,9 +3005,22 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
             name: String(raw.name ?? cleanName),
             kind: 'liability',
             subCategory: String(raw.liabilityType ?? input.subCategory.trim()),
-            value: Number(raw.outstandingBalance ?? cleanOutstanding),
-            principalAmount: Number(raw.principalAmount ?? cleanPrincipal),
-            interestRate: raw.interestRate !== null && raw.interestRate !== undefined ? Number(raw.interestRate) : input.interestRate,
+            value: parseOptionalMonetaryValue(
+              raw.outstandingBalance,
+              cleanOutstanding,
+              'liability.outstandingBalance'
+            ),
+            principalAmount: parseOptionalMonetaryValue(
+              raw.principalAmount,
+              cleanPrincipal,
+              'liability.principalAmount'
+            ),
+            interestRate:
+              raw.interestRate !== null &&
+              raw.interestRate !== undefined &&
+              raw.interestRate !== ''
+                ? parseMonetaryValue(raw.interestRate, 'liability.interestRate')
+                : input.interestRate,
             lenderName: raw.lenderName ? String(raw.lenderName) : cleanLender,
             dueDate: raw.dueDate ? String(raw.dueDate).slice(0, 10) : input.dueDate,
             notes: raw.notes ? String(raw.notes) : cleanNotes,
@@ -3623,7 +3197,7 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
             title: String(raw.title ?? cleanTitle),
             provider: String(raw.providerName ?? cleanProvider),
             category: input.category,
-            amount: Number(raw.amount ?? cleanAmount),
+            amount: parseOptionalMonetaryValue(raw.amount, cleanAmount, 'bill.amount'),
             dueDate: String(raw.dueDate ?? input.dueDate).slice(0, 10),
             dueLabel: meta.dueLabel,
             status: meta.status,
@@ -4691,7 +4265,11 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
             id: String(rawAtt.id ?? `batt-${Date.now()}`),
             fileName: String(rawAtt.fileName ?? cleanPayload.fileName),
             mimeType: String(rawAtt.mimeType ?? cleanPayload.mimeType),
-            fileSizeBytes: Number(rawAtt.fileSizeBytes ?? cleanPayload.fileSizeBytes),
+            fileSizeBytes: parseOptionalMonetaryValue(
+              rawAtt.fileSizeBytes,
+              cleanPayload.fileSizeBytes,
+              'businessAttachment.fileSizeBytes'
+            ),
             storageUrl: String(rawAtt.storageUrl ?? cleanPayload.storageUrl),
             uploadedAt: String(rawAtt.createdAt ?? new Date().toISOString()).slice(0, 10),
           };

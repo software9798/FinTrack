@@ -32,7 +32,7 @@ import { extractReceiptWithGemini } from '../services/receiptScannerService';
 import { recordWorkspaceAuditEvent } from '../services/systemPersistenceService';
 import { sendSuccess } from '../utils/apiResponse';
 import { AppError, BadRequestError, ForbiddenError, NotFoundError } from '../utils/appError';
-import { roundMoney4 } from '../utils/ledgerMath';
+import { decodeDecimalSedObject, roundMoney4 } from '../utils/ledgerMath';
 
 function logDocumentEvent(
   level: 'info' | 'warn' | 'error',
@@ -88,11 +88,25 @@ function parsePositiveBigInt(raw: string | undefined, label: string): bigint {
 function toNumber(val: unknown): number {
   if (typeof val === 'number') return Number.isFinite(val) ? val : 0;
   if (typeof val === 'string') {
-    const n = Number(val);
+    const trimmed = val.trim();
+    if (!trimmed) return 0;
+    const n = Number(trimmed);
     return Number.isFinite(n) ? n : 0;
   }
-  if (val && typeof val === 'object' && 'toNumber' in val && typeof (val as { toNumber: unknown }).toNumber === 'function') {
-    return (val as { toNumber(): number }).toNumber();
+  if (val && typeof val === 'object') {
+    if ('toFixed' in val && typeof (val as { toFixed?: unknown }).toFixed === 'function' && typeof (val as { toString?: unknown }).toString === 'function') {
+      const n = Number((val as { toString: () => string }).toString());
+      return Number.isFinite(n) ? n : 0;
+    }
+    const decoded = decodeDecimalSedObject(val);
+    if (decoded !== null) {
+      const n = Number(decoded);
+      return Number.isFinite(n) ? n : 0;
+    }
+    if ('toNumber' in val && typeof (val as { toNumber: unknown }).toNumber === 'function') {
+      const n = (val as { toNumber(): number }).toNumber();
+      return Number.isFinite(n) ? n : 0;
+    }
   }
   return Number(val) || 0;
 }

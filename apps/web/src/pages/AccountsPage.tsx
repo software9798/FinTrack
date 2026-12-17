@@ -262,6 +262,11 @@ export function AccountsPage() {
           <p className="mt-1 font-mono text-2xl font-bold text-violet-600 dark:text-violet-300 tabular-nums">
             {activeAccounts.length}
           </p>
+          {netWorth.investmentBalance !== 0 && (
+            <p className="mt-0.5 text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+              Investments: {formatINR(netWorth.investmentBalance)}
+            </p>
+          )}
         </Card>
       </div>
 

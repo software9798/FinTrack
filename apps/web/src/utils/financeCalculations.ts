@@ -48,6 +48,104 @@ export function roundMoney(val: number): number {
   return Math.round((val + Number.EPSILON) * 10000) / 10000;
 }
 
+function parseDecimalSedShape(value: unknown): string | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return null;
+  }
+  const rec = value as Record<string, unknown>;
+  if (
+    !('s' in rec) ||
+    !('e' in rec) ||
+    !('d' in rec) ||
+    (rec.s !== 1 && rec.s !== -1) ||
+    typeof rec.e !== 'number' ||
+    !Number.isInteger(rec.e) ||
+    !Array.isArray(rec.d) ||
+    rec.d.length === 0 ||
+    !rec.d.every(
+      (w) => typeof w === 'number' && Number.isInteger(w) && w >= 0 && w < 10_000_000
+    )
+  ) {
+    return null;
+  }
+  const first = String(rec.d[0]);
+  const rest = rec.d
+    .slice(1)
+    .map((w) => String(w).padStart(7, '0'))
+    .join('');
+  const digits = (first + rest).replace(/0+$/, '') || '0';
+  if (digits === '0') {
+    return '0';
+  }
+  let formatted: string;
+  if (rec.e + 1 <= 0) {
+    formatted = `0.${'0'.repeat(-(rec.e + 1))}${digits}`;
+  } else if (rec.e + 1 >= digits.length) {
+    formatted = `${digits}${'0'.repeat(rec.e + 1 - digits.length)}`;
+  } else {
+    formatted = `${digits.slice(0, rec.e + 1)}.${digits.slice(rec.e + 1)}`;
+  }
+  return rec.s === -1 ? `-${formatted}` : formatted;
+}
+
+/**
+ * Strictly parses API monetary values (canonical decimal strings, finite numbers,
+ * or defensive { s, e, d } Decimal objects) and rejects malformed inputs instead
+ * of silently coercing them to 0.
+ */
+export function parseMonetaryValue(value: unknown, fieldName = 'amount'): number {
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) {
+      throw new Error(`Invalid monetary value for "${fieldName}".`);
+    }
+    return roundMoney(value);
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) {
+      throw new Error(`Missing monetary value for "${fieldName}".`);
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed)) {
+      throw new Error(`Malformed monetary value for "${fieldName}": ${trimmed}`);
+    }
+    return roundMoney(parsed);
+  }
+  if (typeof value === 'object' && value !== null) {
+    if (
+      'toFixed' in value &&
+      typeof (value as { toFixed?: unknown }).toFixed === 'function' &&
+      typeof (value as { toString?: unknown }).toString === 'function'
+    ) {
+      const parsed = Number((value as { toString: () => string }).toString());
+      if (!Number.isFinite(parsed)) {
+        throw new Error(`Malformed Decimal instance for "${fieldName}".`);
+      }
+      return roundMoney(parsed);
+    }
+    const decoded = parseDecimalSedShape(value);
+    if (decoded !== null) {
+      const parsed = Number(decoded);
+      if (!Number.isFinite(parsed)) {
+        throw new Error(`Malformed Decimal object for "${fieldName}".`);
+      }
+      return roundMoney(parsed);
+    }
+  }
+  throw new Error(`Unsupported monetary payload for "${fieldName}".`);
+}
+
+export function parseOptionalMonetaryValue(
+  value: unknown,
+  fallback = 0,
+  fieldName = 'amount'
+): number {
+  if (value === undefined || value === null || value === '') {
+    return fallback;
+  }
+  return parseMonetaryValue(value, fieldName);
+}
+
 export function getCategoryColor(
   category: string,
   customCategories?: PersonalCategory[]
