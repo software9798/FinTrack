@@ -92,14 +92,20 @@ test('Gemini OCR timeout is configurable and kept separate from chat and Python 
   );
 });
 
-test('Gemini model resolution defaults to gemini-4-hydrogen, supports env overrides, and blocks deprecated 1.5/2.0 models', () => {
+test('Gemini model resolution defaults to gemini-helium, supports env overrides, and blocks deprecated 1.5/2.0 models', () => {
   withGeminiEnv({ GEMINI_MODEL: undefined, GEMINI_OCR_MODEL: undefined }, () => {
     assert.equal(resolveGeminiModel('chat'), FINTRACK_GEMINI_MODEL);
     assert.equal(resolveGeminiModel('ocr'), FINTRACK_GEMINI_MODEL);
+    assert.equal(supportsThinkingLevel('gemini-helium'), true);
     assert.equal(supportsThinkingLevel('gemini-4-hydrogen'), true);
     assert.equal(supportsThinkingLevel('gemini-3-flash-preview'), true);
     assert.equal(supportsThinkingLevel('gemini-2.5-flash'), false);
 
+    // gemini-helium and gemini-3.5-flash-lite support ThinkingLevel.MINIMAL
+    assert.equal(
+      resolveThinkingLevelForModel('gemini-helium', ThinkingLevel.MINIMAL),
+      ThinkingLevel.MINIMAL
+    );
     // Gemini 4 models reject ThinkingLevel.MINIMAL (400); verify automatic LOW mapping
     assert.equal(
       resolveThinkingLevelForModel('gemini-4-hydrogen', ThinkingLevel.MINIMAL),
@@ -135,10 +141,10 @@ test('Gemini model resolution defaults to gemini-4-hydrogen, supports env overri
     }
 
     // getGeminiHealthStatus reports active models & timeouts safely without leaking secrets
-    process.env.GEMINI_OCR_MODEL = 'gemini-4-hydrogen';
+    process.env.GEMINI_OCR_MODEL = 'gemini-helium';
     const health = getGeminiHealthStatus();
-    assert.equal(health.model, 'gemini-4-hydrogen');
-    assert.equal(health.ocrModel, 'gemini-4-hydrogen');
+    assert.equal(health.model, 'gemini-helium');
+    assert.equal(health.ocrModel, 'gemini-helium');
     assert.equal(health.timeoutMs, 25_000);
     assert.equal(health.ocrTimeoutMs, 90_000);
     assert.equal(health.configError, undefined);
@@ -240,7 +246,7 @@ test('extractReceiptWithGemini sends exact binary payload & MIME type for PDF, J
       });
 
       assert.equal(capturedModel, FINTRACK_GEMINI_MODEL);
-      assert.equal(capturedThinkingLevel, ThinkingLevel.LOW);
+      assert.equal(capturedThinkingLevel, ThinkingLevel.MINIMAL);
       assert.equal(capturedMime, mimeType);
       assert.equal(capturedBase64, buffer.toString('base64'));
       assert.equal(result.totalAmount, 2499.75);

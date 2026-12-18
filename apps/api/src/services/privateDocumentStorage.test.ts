@@ -249,6 +249,7 @@ test('Production never silently falls back to ephemeral local filesystem storage
       );
       const health = getDocumentStorageStatus();
       assert.equal(health.configured, false);
+      assert.equal(health.message.includes('unknown-provider'), false);
     }
   );
 });

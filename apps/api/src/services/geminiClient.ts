@@ -8,7 +8,7 @@ import {
   type Tool,
 } from '@google/genai';
 
-export const FINTRACK_GEMINI_MODEL = 'gemini-4-hydrogen';
+export const FINTRACK_GEMINI_MODEL = 'gemini-helium';
 
 const DEFAULT_GEMINI_TIMEOUT_MS = 25_000;
 const MIN_GEMINI_TIMEOUT_MS = 3_000;
@@ -112,7 +112,7 @@ function logGeminiEvent(
 
 /**
  * Resolves the active Gemini model for chat or OCR.
- * Defaults to `gemini-4-hydrogen` (free-tier compatible multimodal model) and supports
+ * Defaults to `gemini-helium` (fast free-tier compatible multimodal model) and supports
  * optional server-side overrides via `GEMINI_OCR_MODEL` (for OCR) or `GEMINI_MODEL`.
  * Rejects deprecated Gemini 1.x/2.0 models early with a clear diagnostic error.
  */
@@ -148,7 +148,12 @@ export function resolveGeminiModel(purpose: 'chat' | 'ocr' = 'chat'): string {
  */
 export function supportsThinkingLevel(model: string): boolean {
   const normalized = model.toLowerCase();
-  return normalized.startsWith('gemini-4') || normalized.startsWith('gemini-3');
+  return (
+    normalized.startsWith('gemini-4') ||
+    normalized.startsWith('gemini-3') ||
+    normalized === 'gemini-helium' ||
+    normalized.startsWith('gemini-helium-')
+  );
 }
 
 /**
@@ -286,9 +291,23 @@ export function getGeminiHealthStatus(): GeminiHealthStatus {
   };
 }
 
+const OCR_TIMEOUT_MESSAGE =
+  'Gemini AI took too long to respond. Your uploaded document and core FinTrack ledger remain safe — please retry shortly or enter fields manually.';
+const CHAT_TIMEOUT_MESSAGE =
+  'Gemini AI took too long to respond. Your FinTrack ledger remains safe — please try again in a moment.';
+
+function resolveTimeoutMessage(operation?: string): string {
+  const op = (operation ?? '').toLowerCase();
+  if (op.includes('ocr') || op.includes('receipt') || op.includes('document')) {
+    return OCR_TIMEOUT_MESSAGE;
+  }
+  return CHAT_TIMEOUT_MESSAGE;
+}
+
 async function runWithAbortTimeout<T>(
   timeoutMs: number,
-  task: (signal: AbortSignal) => Promise<T>
+  task: (signal: AbortSignal) => Promise<T>,
+  operation?: string
 ): Promise<T> {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -302,7 +321,7 @@ async function runWithAbortTimeout<T>(
           reject(
             new GeminiServiceError(
               'GEMINI_TIMEOUT',
-              'Gemini AI took too long to respond. Your uploaded document and core FinTrack ledger remain safe — please retry shortly or enter fields manually.',
+              resolveTimeoutMessage(operation),
               504,
               504
             )
@@ -371,7 +390,11 @@ function extractUpstreamStatus(err: unknown): number | undefined {
   return undefined;
 }
 
-export function classifyGeminiError(err: unknown, model?: string): GeminiServiceError {
+export function classifyGeminiError(
+  err: unknown,
+  model?: string,
+  operation?: string
+): GeminiServiceError {
   if (err instanceof GeminiServiceError) return err;
 
   const upstreamStatus = extractUpstreamStatus(err);
@@ -440,7 +463,7 @@ export function classifyGeminiError(err: unknown, model?: string): GeminiService
   ) {
     return new GeminiServiceError(
       'GEMINI_TIMEOUT',
-      'Gemini AI took too long to respond. Your uploaded document and core FinTrack ledger remain safe — please retry shortly or enter fields manually.',
+      resolveTimeoutMessage(operation),
       504,
       upstreamStatus ?? 504
     );
@@ -529,22 +552,25 @@ export async function generateGeminiWithRetry(params: {
     });
 
     try {
-      const chatThinkingLevel = resolveThinkingLevelForModel(model, ThinkingLevel.LOW);
-      const response = await runWithAbortTimeout(attemptTimeoutMs, (abortSignal) =>
-        client.models.generateContent({
-          model,
-          contents: params.contents,
-          config: {
-            systemInstruction: params.systemInstruction,
-            abortSignal,
-            ...(chatThinkingLevel
-              ? { thinkingConfig: { thinkingLevel: chatThinkingLevel } }
-              : {}),
-            ...(params.functionDeclarations && params.functionDeclarations.length > 0
-              ? { tools: [{ functionDeclarations: params.functionDeclarations }] }
-              : {}),
-          },
-        })
+      const chatThinkingLevel = resolveThinkingLevelForModel(model, ThinkingLevel.MINIMAL);
+      const response = await runWithAbortTimeout(
+        attemptTimeoutMs,
+        (abortSignal) =>
+          client.models.generateContent({
+            model,
+            contents: params.contents,
+            config: {
+              systemInstruction: params.systemInstruction,
+              abortSignal,
+              ...(chatThinkingLevel
+                ? { thinkingConfig: { thinkingLevel: chatThinkingLevel } }
+                : {}),
+              ...(params.functionDeclarations && params.functionDeclarations.length > 0
+                ? { tools: [{ functionDeclarations: params.functionDeclarations }] }
+                : {}),
+            },
+          }),
+        operation
       );
 
       logGeminiEvent('info', 'gemini.request.success', {
@@ -559,12 +585,17 @@ export async function generateGeminiWithRetry(params: {
       return response;
     } catch (err) {
       lastError = err;
-      const classified = classifyGeminiError(err, model);
+      const classified = classifyGeminiError(err, model, operation);
       const attemptDurationMs = Date.now() - attemptStartedAt;
+      const remainingAfterAttempt = totalBudgetMs - (Date.now() - overallStartedAt);
+      const minBudgetForRetry =
+        classified.code === 'GEMINI_TIMEOUT'
+          ? Math.min(10_000, Math.round(totalBudgetMs * 0.4))
+          : 2_500;
       const canRetry =
         isRetryableGeminiError(classified) &&
         attempt < maxRetries &&
-        totalBudgetMs - (Date.now() - overallStartedAt) >= 2_500;
+        remainingAfterAttempt >= minBudgetForRetry;
 
       if (!canRetry) {
         logGeminiEvent('error', 'gemini.request.failed', {
@@ -598,7 +629,7 @@ export async function generateGeminiWithRetry(params: {
     }
   }
 
-  throw classifyGeminiError(lastError, model);
+  throw classifyGeminiError(lastError, model, operation);
 }
 
 export async function generateGeminiStructuredJsonWithRetry(params: {
@@ -654,20 +685,23 @@ export async function generateGeminiStructuredJsonWithRetry(params: {
     });
 
     try {
-      const response = await runWithAbortTimeout(attemptTimeoutMs, (abortSignal) =>
-        client.models.generateContent({
-          model,
-          contents: params.contents,
-          config: {
-            systemInstruction: params.systemInstruction,
-            abortSignal,
-            ...(resolvedThinkingLevel
-              ? { thinkingConfig: { thinkingLevel: resolvedThinkingLevel } }
-              : {}),
-            responseMimeType: 'application/json',
-            responseSchema: params.responseSchema,
-          },
-        })
+      const response = await runWithAbortTimeout(
+        attemptTimeoutMs,
+        (abortSignal) =>
+          client.models.generateContent({
+            model,
+            contents: params.contents,
+            config: {
+              systemInstruction: params.systemInstruction,
+              abortSignal,
+              ...(resolvedThinkingLevel
+                ? { thinkingConfig: { thinkingLevel: resolvedThinkingLevel } }
+                : {}),
+              responseMimeType: 'application/json',
+              responseSchema: params.responseSchema,
+            },
+          }),
+        operation
       );
 
       logGeminiEvent('info', 'gemini.request.success', {
@@ -685,7 +719,7 @@ export async function generateGeminiStructuredJsonWithRetry(params: {
       return response;
     } catch (err) {
       lastError = err;
-      const classified = classifyGeminiError(err, model);
+      const classified = classifyGeminiError(err, model, operation);
       const attemptDurationMs = Date.now() - attemptStartedAt;
       const remainingAfterAttempt = totalBudgetMs - (Date.now() - overallStartedAt);
       const delayMs = computeBackoffDelayMs(retryBaseDelayMs, attempt);
@@ -729,5 +763,5 @@ export async function generateGeminiStructuredJsonWithRetry(params: {
     }
   }
 
-  throw classifyGeminiError(lastError, model);
+  throw classifyGeminiError(lastError, model, operation);
 }

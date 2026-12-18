@@ -638,8 +638,8 @@ test('Isolated mocked Supabase S3 storage read failure transitions document clea
       };
       assert.equal(healthJson.data.storage.driver, 'supabase');
       assert.equal(healthJson.data.storage.configured, true);
-      assert.equal(healthJson.data.gemini.model, 'gemini-4-hydrogen');
-      assert.equal(healthJson.data.gemini.ocrModel, 'gemini-4-hydrogen');
+      assert.equal(healthJson.data.gemini.model, 'gemini-helium');
+      assert.equal(healthJson.data.gemini.ocrModel, 'gemini-helium');
       assert.equal(healthJson.data.gemini.ocrTimeoutMs, 90_000);
 
       setGeminiClientForTesting({

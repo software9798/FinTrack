@@ -148,7 +148,7 @@ export function getConfiguredStorageDriver(): DocumentStorageDriver {
 
   throw new DocumentSecurityError(
     'INVALID_STORAGE_DRIVER',
-    `Unsupported DOCUMENT_STORAGE_DRIVER "${raw}". Use "supabase" (recommended for production), "r2", "s3", or "local" (development only).`,
+    'Unsupported DOCUMENT_STORAGE_DRIVER value. Use "supabase" (recommended for production), "r2", "s3", or "local" (development only).',
     503
   );
 }
