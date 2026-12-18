@@ -504,7 +504,8 @@ interface FinanceStoreValue {
 
   applySuggestedBudgetAction: (messageId: string, action: SuggestedBudgetAction) => Promise<boolean>;
   aiSending: boolean;
-  sendAiPrompt: (prompt: string) => Promise<void>;
+  sendAiPrompt: (prompt: string, options?: { isRetry?: boolean }) => Promise<void>;
+  cancelAiPrompt: () => void;
   markAllNotificationsRead: () => void;
   markInvoicePaid: (invoiceId: string) => void;
 
@@ -656,7 +657,8 @@ interface FinanceStoreValue {
   updateBusinessBudgetLimit: (category: string, newLimit: number) => Promise<boolean>;
 
   businessAiSending: boolean;
-  sendBusinessAiPrompt: (prompt: string) => Promise<void>;
+  sendBusinessAiPrompt: (prompt: string, options?: { isRetry?: boolean }) => Promise<void>;
+  cancelBusinessAiPrompt: () => void;
   inviteBusinessMember: (email: string, role: 'Admin' | 'Accountant' | 'Employee') => Promise<boolean>;
   acceptBusinessInvitation: (invitationId: string) => Promise<boolean>;
   revokeBusinessInvitation: (invitationId: string) => Promise<boolean>;
@@ -712,6 +714,12 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
   const personalSyncEpochRef = useRef(0);
   const businessSyncEpochRef = useRef(0);
   const businessCategoryIdsRef = useRef<Record<string, Record<string, string>>>({});
+  const personalAiAbortRef = useRef<AbortController | null>(null);
+  const personalAiEpochRef = useRef(0);
+  const personalAiInFlightRef = useRef(false);
+  const businessAiAbortRef = useRef<AbortController | null>(null);
+  const businessAiEpochRef = useRef(0);
+  const businessAiInFlightRef = useRef(false);
 
   const [sessions, setSessions] = useState([
     {
@@ -3507,10 +3515,18 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
     [updateBudgetLimit]
   );
 
+  const cancelAiPrompt = useCallback(() => {
+    personalAiEpochRef.current += 1;
+    personalAiAbortRef.current?.abort();
+    personalAiAbortRef.current = null;
+    personalAiInFlightRef.current = false;
+    setAiSending(false);
+  }, []);
+
   const sendAiPrompt = useCallback(
-    async (prompt: string): Promise<void> => {
+    async (prompt: string, options?: { isRetry?: boolean }): Promise<void> => {
       const clean = prompt.trim();
-      if (!clean) return;
+      if (!clean || personalAiInFlightRef.current) return;
 
       const userMsg: AiChatMessage = {
         id: `usr-${Date.now()}`,
@@ -3523,7 +3539,18 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
       };
 
       if (personalDataSource === 'mysql' && personalWorkspaceId) {
-        setAiMessages((prev) => [...prev, userMsg]);
+        const epoch = ++personalAiEpochRef.current;
+        const controller = new AbortController();
+        personalAiAbortRef.current?.abort();
+        personalAiAbortRef.current = controller;
+        personalAiInFlightRef.current = true;
+
+        setAiMessages((prev) => {
+          if (options?.isRetry) {
+            return prev.filter((m) => !(m.errorCode && m.retryPrompt === clean));
+          }
+          return [...prev, userMsg];
+        });
         setAiSending(true);
         try {
           const context: PersonalAiContextPayload = {
@@ -3539,9 +3566,10 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
                 accountType: a.accountType,
                 balance: a.balance,
               })),
-            transactions: transactions
+            transactions: [...transactions]
               .filter((t) => t.status !== 'archived')
-              .slice(0, 500)
+              .sort((a, b) => b.date.localeCompare(a.date))
+              .slice(0, 250)
               .map((t) => ({
                 id: t.id,
                 date: t.date,
@@ -3593,20 +3621,29 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
           };
 
           const history = aiMessages
-            .filter((m) => m.id !== 'ai-welcome')
-            .slice(-10)
+            .filter((m) => m.id !== 'ai-welcome' && !m.errorCode)
+            .slice(-6)
             .map((m) => ({ role: m.role, content: m.content }));
 
-          const res = await aiApiClient.sendChat({
-            message: clean,
-            history,
-            context,
-          });
+          const res = await aiApiClient.sendChat(
+            {
+              message: clean,
+              history,
+              context,
+            },
+            { signal: controller.signal }
+          );
 
+          if (epoch !== personalAiEpochRef.current) return;
+
+          const isFallback = res.source === 'database-fallback' || res.isAiGenerated === false;
           const replyMsg: AiChatMessage = {
             id: `ai-${Date.now()}`,
             role: 'assistant',
             content: res.reply,
+            source: isFallback ? 'database-fallback' : 'gemini',
+            isAiGenerated: !isFallback,
+            fallbackReason: res.fallbackReason,
             timestamp: new Date().toLocaleTimeString('en-IN', {
               hour: '2-digit',
               minute: '2-digit',
@@ -3624,6 +3661,14 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
           };
           setAiMessages((prev) => [...prev, replyMsg]);
         } catch (err) {
+          if (epoch !== personalAiEpochRef.current) return;
+          const code =
+            err && typeof err === 'object' && 'code' in err
+              ? String((err as { code?: unknown }).code ?? 'AI_REQUEST_FAILED')
+              : 'AI_REQUEST_FAILED';
+          if (code === 'AI_CANCELLED') {
+            return;
+          }
           const msg =
             err instanceof Error
               ? err.message
@@ -3634,7 +3679,9 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
             {
               id: `ai-err-${Date.now()}`,
               role: 'assistant',
-              content: `Unable to analyze live workspace right now: ${msg}`,
+              content: msg,
+              errorCode: code,
+              retryPrompt: clean,
               timestamp: new Date().toLocaleTimeString('en-IN', {
                 hour: '2-digit',
                 minute: '2-digit',
@@ -3642,7 +3689,11 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
             },
           ]);
         } finally {
-          setAiSending(false);
+          if (epoch === personalAiEpochRef.current) {
+            personalAiInFlightRef.current = false;
+            personalAiAbortRef.current = null;
+            setAiSending(false);
+          }
         }
         return;
       }
@@ -5601,10 +5652,18 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
     [activeBusiness.budgets, addBusinessBudget, updateBusinessBudget]
   );
 
+  const cancelBusinessAiPrompt = useCallback(() => {
+    businessAiEpochRef.current += 1;
+    businessAiAbortRef.current?.abort();
+    businessAiAbortRef.current = null;
+    businessAiInFlightRef.current = false;
+    setBusinessAiSending(false);
+  }, []);
+
   const sendBusinessAiPrompt = useCallback(
-    async (prompt: string): Promise<void> => {
+    async (prompt: string, options?: { isRetry?: boolean }): Promise<void> => {
       const clean = prompt.trim();
-      if (!clean) return;
+      if (!clean || businessAiInFlightRef.current) return;
 
       const userMsg: BusinessAiMessage = {
         id: `busr-${Date.now()}`,
@@ -5618,9 +5677,17 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
 
       const bizWsId = activeBusiness.id;
       if (personalDataSource === 'mysql' && isNumericDbId(bizWsId)) {
+        const epoch = ++businessAiEpochRef.current;
+        const controller = new AbortController();
+        businessAiAbortRef.current?.abort();
+        businessAiAbortRef.current = controller;
+        businessAiInFlightRef.current = true;
+
         updateActiveBusiness((company) => ({
           ...company,
-          aiMessages: [...company.aiMessages, userMsg],
+          aiMessages: options?.isRetry
+            ? company.aiMessages.filter((m) => !(m.errorCode && m.retryPrompt === clean))
+            : [...company.aiMessages, userMsg],
         }));
         setBusinessAiSending(true);
         try {
@@ -5639,8 +5706,9 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
                 accountType: a.accountType,
                 balance: a.balance,
               })),
-            transactions: activeBusiness.transactions
-              .slice(0, 500)
+            transactions: [...activeBusiness.transactions]
+              .sort((a, b) => b.date.localeCompare(a.date))
+              .slice(0, 250)
               .map((t) => ({
                 id: t.id,
                 date: t.date,
@@ -5651,7 +5719,7 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
                 description: t.description,
                 isInternalTransfer: t.isInternalTransfer,
               })),
-            invoices: activeBusiness.invoices.slice(0, 200).map((inv) => ({
+            invoices: activeBusiness.invoices.slice(0, 150).map((inv) => ({
               id: inv.id,
               invoiceNumber: inv.invoiceNumber,
               customerName: inv.clientName,
@@ -5662,7 +5730,7 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
               balanceDue: inv.balanceDue,
               status: inv.status,
             })),
-            vendorBills: activeBusiness.bills.slice(0, 200).map((b) => ({
+            vendorBills: activeBusiness.bills.slice(0, 100).map((b) => ({
               id: b.id,
               title: b.title,
               amount: b.amount,
@@ -5678,20 +5746,29 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
           };
 
           const history = activeBusiness.aiMessages
-            .filter((m) => !m.id.endsWith('-ai-welcome'))
-            .slice(-10)
+            .filter((m) => !m.id.endsWith('-ai-welcome') && !m.errorCode)
+            .slice(-6)
             .map((m) => ({ role: m.role, content: m.content }));
 
-          const res = await aiApiClient.sendChat({
-            message: clean,
-            history,
-            context,
-          });
+          const res = await aiApiClient.sendChat(
+            {
+              message: clean,
+              history,
+              context,
+            },
+            { signal: controller.signal }
+          );
 
+          if (epoch !== businessAiEpochRef.current) return;
+
+          const isFallback = res.source === 'database-fallback' || res.isAiGenerated === false;
           const replyMsg: BusinessAiMessage = {
             id: `bai-${Date.now()}`,
             role: 'assistant',
             content: res.reply,
+            source: isFallback ? 'database-fallback' : 'gemini',
+            isAiGenerated: !isFallback,
+            fallbackReason: res.fallbackReason,
             timestamp: new Date().toLocaleTimeString('en-IN', {
               hour: '2-digit',
               minute: '2-digit',
@@ -5706,33 +5783,53 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
                 ]
               : undefined,
           };
-          updateActiveBusiness((company) => ({
-            ...company,
-            aiMessages: [...company.aiMessages, replyMsg],
-          }));
+          updateActiveBusiness((company) => {
+            if (company.id !== bizWsId) return company;
+            return {
+              ...company,
+              aiMessages: [...company.aiMessages, replyMsg],
+            };
+          });
         } catch (err) {
+          if (epoch !== businessAiEpochRef.current) return;
+          const code =
+            err && typeof err === 'object' && 'code' in err
+              ? String((err as { code?: unknown }).code ?? 'AI_REQUEST_FAILED')
+              : 'AI_REQUEST_FAILED';
+          if (code === 'AI_CANCELLED') {
+            return;
+          }
           const msg =
             err instanceof Error
               ? err.message
               : 'Business AI CFO could not process your request right now.';
           toast.error(msg);
-          updateActiveBusiness((company) => ({
-            ...company,
-            aiMessages: [
-              ...company.aiMessages,
-              {
-                id: `bai-err-${Date.now()}`,
-                role: 'assistant',
-                content: `Unable to analyze ${activeBusiness.name} right now: ${msg}`,
-                timestamp: new Date().toLocaleTimeString('en-IN', {
-                  hour: '2-digit',
-                  minute: '2-digit',
-                }),
-              },
-            ],
-          }));
+          updateActiveBusiness((company) => {
+            if (company.id !== bizWsId) return company;
+            return {
+              ...company,
+              aiMessages: [
+                ...company.aiMessages,
+                {
+                  id: `bai-err-${Date.now()}`,
+                  role: 'assistant',
+                  content: msg,
+                  errorCode: code,
+                  retryPrompt: clean,
+                  timestamp: new Date().toLocaleTimeString('en-IN', {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  }),
+                },
+              ],
+            };
+          });
         } finally {
-          setBusinessAiSending(false);
+          if (epoch === businessAiEpochRef.current) {
+            businessAiInFlightRef.current = false;
+            businessAiAbortRef.current = null;
+            setBusinessAiSending(false);
+          }
         }
         return;
       }
@@ -6075,6 +6172,7 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
     applySuggestedBudgetAction,
     aiSending,
     sendAiPrompt,
+    cancelAiPrompt,
     markAllNotificationsRead,
     markInvoicePaid,
     updateCompanyProfile,
@@ -6107,6 +6205,7 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
     updateBusinessBudgetLimit,
     businessAiSending,
     sendBusinessAiPrompt,
+    cancelBusinessAiPrompt,
     inviteBusinessMember,
     acceptBusinessInvitation,
     revokeBusinessInvitation,

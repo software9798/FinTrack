@@ -12,6 +12,7 @@ import {
   Send,
   ShieldCheck,
   Sparkles,
+  Square,
   Trash2,
   User,
 } from 'lucide-react';
@@ -37,6 +38,9 @@ interface StoredChatMessage {
   role: 'user' | 'assistant';
   content: string;
   timestamp: string;
+  source?: 'gemini' | 'database-fallback';
+  isAiGenerated?: boolean;
+  fallbackReason?: string;
   isEstimate?: boolean;
   toolsExecuted?: string[];
   verifiedMetrics?: AiVerifiedMetric[];
@@ -249,14 +253,33 @@ export function AiChatWorkspace({
   } | null>(null);
 
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
+  const chatAbortRef = useRef<AbortController | null>(null);
+  const reportAbortRef = useRef<AbortController | null>(null);
+  const requestEpochRef = useRef(0);
+  const inFlightRef = useRef(false);
 
-  // Isolate conversation history strictly when switching Personal <-> Company A <-> Company B
+  // Isolate conversation history and abort any in-flight AI call when switching workspaces
   useEffect(() => {
+    requestEpochRef.current += 1;
+    chatAbortRef.current?.abort();
+    chatAbortRef.current = null;
+    reportAbortRef.current?.abort();
+    reportAbortRef.current = null;
+    inFlightRef.current = false;
+    setLoading(false);
+    setReportLoading(false);
     setMessages(loadChatHistory(workspaceKey));
     setErrorState(null);
     setGeneratedReport(null);
     setReportError(null);
   }, [workspaceKey]);
+
+  useEffect(() => {
+    return () => {
+      chatAbortRef.current?.abort();
+      reportAbortRef.current?.abort();
+    };
+  }, []);
 
   useEffect(() => {
     if ((messages.length > 0 || loading) && chatScrollRef.current) {
@@ -267,37 +290,68 @@ export function AiChatWorkspace({
   const suggestedQuestions =
     scope === 'personal' ? PERSONAL_SUGGESTED_QUESTIONS : BUSINESS_SUGGESTED_QUESTIONS;
 
-  const sendMessage = async (textToSend: string) => {
+  const cancelActiveChat = () => {
+    chatAbortRef.current?.abort();
+    chatAbortRef.current = null;
+    inFlightRef.current = false;
+    setLoading(false);
+  };
+
+  const sendMessage = async (
+    textToSend: string,
+    options?: { appendUserMessage?: boolean }
+  ) => {
     const trimmed = textToSend.trim();
-    if (!trimmed || loading) return;
+    if (!trimmed || loading || inFlightRef.current) return;
+
+    const appendUser = options?.appendUserMessage !== false;
+    const epoch = requestEpochRef.current;
+    const activeWorkspaceKey = workspaceKey;
+    const controller = new AbortController();
+    chatAbortRef.current?.abort();
+    chatAbortRef.current = controller;
+    inFlightRef.current = true;
 
     const timestamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    const userMsg: StoredChatMessage = {
-      id: `u-${Date.now()}`,
-      role: 'user',
-      content: trimmed,
-      timestamp,
-    };
+    const baseMessages = appendUser
+      ? [
+          ...messages,
+          {
+            id: `u-${Date.now()}`,
+            role: 'user' as const,
+            content: trimmed,
+            timestamp,
+          },
+        ]
+      : [...messages];
 
-    const nextHistory = [...messages, userMsg];
-    setMessages(nextHistory);
-    saveChatHistory(workspaceKey, nextHistory);
-    setPrompt('');
+    if (appendUser) {
+      setMessages(baseMessages);
+      saveChatHistory(activeWorkspaceKey, baseMessages);
+      setPrompt('');
+    }
     setErrorState(null);
     setLoading(true);
 
     try {
-      const historyPayload: AiChatTurn[] = messages.slice(-8).map((m) => ({
+      const historySource = appendUser ? messages : messages.slice(0, -1);
+      const historyPayload: AiChatTurn[] = historySource.slice(-6).map((m) => ({
         role: m.role,
         content: m.content,
       }));
 
-      const res = await aiApiClient.sendChat({
-        message: trimmed,
-        history: historyPayload,
-        context,
-      });
+      const res = await aiApiClient.sendChat(
+        {
+          message: trimmed,
+          history: historyPayload,
+          context,
+        },
+        { signal: controller.signal }
+      );
 
+      if (epoch !== requestEpochRef.current) return;
+
+      const isFallback = res.source === 'database-fallback' || res.isAiGenerated === false;
       const assistantMsg: StoredChatMessage = {
         id: `a-${Date.now()}`,
         role: 'assistant',
@@ -306,16 +360,28 @@ export function AiChatWorkspace({
           hour: '2-digit',
           minute: '2-digit',
         }),
+        source: isFallback ? 'database-fallback' : 'gemini',
+        isAiGenerated: !isFallback,
+        fallbackReason: res.fallbackReason,
         isEstimate: res.isEstimate,
         toolsExecuted: res.toolsExecuted,
         verifiedMetrics: res.verifiedMetrics,
         proposedAction: res.proposedAction,
       };
 
-      const updated = [...nextHistory, assistantMsg];
+      const updated = [...baseMessages, assistantMsg];
       setMessages(updated);
-      saveChatHistory(workspaceKey, updated);
+      saveChatHistory(activeWorkspaceKey, updated);
     } catch (err) {
+      if (epoch !== requestEpochRef.current) return;
+      if (err instanceof AiApiError && err.code === 'AI_CANCELLED') {
+        setErrorState({
+          code: 'AI_CANCELLED',
+          message: 'Request cancelled. You can retry or ask a new question anytime.',
+          lastPrompt: trimmed,
+        });
+        return;
+      }
       const code = err instanceof AiApiError ? err.code : 'AI_REQUEST_FAILED';
       const message =
         err instanceof Error
@@ -323,11 +389,16 @@ export function AiChatWorkspace({
           : 'Unable to reach FinTrack AI right now. Please try again.';
       setErrorState({ code, message, lastPrompt: trimmed });
     } finally {
-      setLoading(false);
+      if (epoch === requestEpochRef.current) {
+        inFlightRef.current = false;
+        chatAbortRef.current = null;
+        setLoading(false);
+      }
     }
   };
 
   const handleClearHistory = () => {
+    cancelActiveChat();
     setMessages([]);
     saveChatHistory(workspaceKey, []);
     setErrorState(null);
@@ -353,22 +424,43 @@ export function AiChatWorkspace({
   };
 
   const handleGenerateReport = async (kind: AiReportKind = selectedReportKind) => {
+    if (reportLoading) return;
+    const epoch = requestEpochRef.current;
+    const controller = new AbortController();
+    reportAbortRef.current?.abort();
+    reportAbortRef.current = controller;
+
     setSelectedReportKind(kind);
     setReportLoading(true);
     setReportError(null);
     try {
-      const report = await aiApiClient.generateReport({
-        reportKind: kind,
-        context,
-      });
+      const report = await aiApiClient.generateReport(
+        {
+          reportKind: kind,
+          context,
+        },
+        { signal: controller.signal }
+      );
+      if (epoch !== requestEpochRef.current) return;
       setGeneratedReport(report);
     } catch (err) {
+      if (epoch !== requestEpochRef.current) return;
+      if (err instanceof AiApiError && err.code === 'AI_CANCELLED') {
+        setReportError({
+          code: 'AI_CANCELLED',
+          message: 'Report generation was cancelled.',
+        });
+        return;
+      }
       const code = err instanceof AiApiError ? err.code : 'AI_REPORT_FAILED';
       const message =
         err instanceof Error ? err.message : 'Unable to generate AI report right now.';
       setReportError({ code, message });
     } finally {
-      setReportLoading(false);
+      if (epoch === requestEpochRef.current) {
+        reportAbortRef.current = null;
+        setReportLoading(false);
+      }
     }
   };
 
@@ -476,7 +568,7 @@ export function AiChatWorkspace({
                   <h3 className="mt-3 text-base font-semibold text-slate-900 dark:text-white">
                     {scope === 'personal'
                       ? 'Ask Your Personal Finance AI'
-                      : `Ask ${workspaceName}'s Business Finance AI`}
+                      : `Ask ${workspaceName}${workspaceName.endsWith('s') ? "'" : "'s"} Business Finance AI`}
                   </h3>
                   <p className="mt-1 max-w-md text-xs leading-relaxed text-slate-500 dark:text-slate-400">
                     Select any suggested question on the right or ask your own. FinTrack queries
@@ -499,6 +591,21 @@ export function AiChatWorkspace({
                           : 'bg-gradient-to-r from-violet-600 to-purple-600 text-white'
                       }`}
                     >
+                      {isAssistant && msg.source === 'database-fallback' && (
+                        <div className="mb-2 inline-flex items-center gap-1.5 rounded-md bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-800 dark:text-amber-300">
+                          <ShieldCheck className="h-3 w-3" />
+                          Database Ledger Summary · Not AI-generated
+                          {msg.fallbackReason ? ` (${msg.fallbackReason})` : ''}
+                        </div>
+                      )}
+
+                      {isAssistant && msg.isAiGenerated && msg.source === 'gemini' && (
+                        <div className="mb-2 inline-flex items-center gap-1.5 rounded-md bg-violet-500/15 px-2 py-0.5 text-[11px] font-semibold text-violet-700 dark:text-cyan-300">
+                          <Sparkles className="h-3 w-3" />
+                          Gemini AI · Verified Workspace Totals
+                        </div>
+                      )}
+
                       {isAssistant && msg.isEstimate && (
                         <div className="mb-2 inline-flex items-center gap-1.5 rounded-md bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
                           <AlertCircle className="h-3 w-3" />
@@ -583,10 +690,20 @@ export function AiChatWorkspace({
 
               {loading && (
                 <div className="flex justify-start">
-                  <div className="flex items-center gap-2.5 rounded-2xl border border-violet-300/50 bg-violet-500/10 px-4 py-3 text-xs font-medium text-violet-800 dark:border-violet-400/25 dark:text-violet-200">
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                    Querying verified {scope === 'personal' ? 'Personal' : workspaceName} ledger &
-                    generating AI analysis...
+                  <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-violet-300/50 bg-violet-500/10 px-4 py-3 text-xs font-medium text-violet-800 dark:border-violet-400/25 dark:text-violet-200">
+                    <span className="inline-flex items-center gap-2">
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      Querying verified {scope === 'personal' ? 'Personal' : workspaceName} ledger &
+                      generating response...
+                    </span>
+                    <button
+                      type="button"
+                      onClick={cancelActiveChat}
+                      className="inline-flex items-center gap-1 rounded-lg border border-violet-400/40 bg-white/80 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-white dark:bg-[#111738] dark:text-slate-100 cursor-pointer"
+                    >
+                      <Square className="h-3 w-3 fill-current" />
+                      Cancel
+                    </button>
                   </div>
                 </div>
               )}
@@ -601,7 +718,9 @@ export function AiChatWorkspace({
                       <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-500" />
                       <div>
                         <p className="font-semibold">
-                          AI Assistant Request Failed ({errorState.code})
+                          {errorState.code === 'AI_CANCELLED'
+                            ? 'AI Request Cancelled'
+                            : `AI Assistant Unavailable (${errorState.code})`}
                         </p>
                         <p className="mt-1 leading-relaxed">{errorState.message}</p>
                       </div>
@@ -610,7 +729,10 @@ export function AiChatWorkspace({
                       type="button"
                       size="sm"
                       variant="outline"
-                      onClick={() => sendMessage(errorState.lastPrompt)}
+                      disabled={loading}
+                      onClick={() =>
+                        void sendMessage(errorState.lastPrompt, { appendUserMessage: false })
+                      }
                     >
                       <RefreshCw className="h-3.5 w-3.5" />
                       Retry
@@ -645,10 +767,17 @@ export function AiChatWorkspace({
                 }
                 className="h-11 flex-1 rounded-xl border border-slate-200 bg-white px-4 text-sm text-slate-900 focus:border-violet-500 focus:outline-none disabled:opacity-60 dark:border-violet-400/25 dark:bg-[#0D122E] dark:text-white"
               />
-              <Button type="submit" size="lg" disabled={loading || !prompt.trim()}>
-                {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-                Send
-              </Button>
+              {loading ? (
+                <Button type="button" size="lg" variant="outline" onClick={cancelActiveChat}>
+                  <Square className="h-3.5 w-3.5 fill-current" />
+                  Stop
+                </Button>
+              ) : (
+                <Button type="submit" size="lg" disabled={!prompt.trim()}>
+                  <Send className="h-4 w-4" />
+                  Send
+                </Button>
+              )}
             </form>
           </Card>
 

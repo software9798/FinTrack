@@ -125,12 +125,18 @@ export async function loadPersonalContextFromDb(
     throw new NotFoundError('Authorized Personal Finance workspace not found');
   }
 
+  const startOfPrevYear = new Date(Date.UTC(new Date().getUTCFullYear() - 1, 0, 1));
   const [accounts, transactions, budgets, goals, assets, liabilities, bills] = await Promise.all([
     prisma.account.findMany({ where: { workspaceId, isActive: true } }),
     prisma.transaction.findMany({
-      where: { workspaceId, status: { not: 'VOID' } },
+      where: {
+        workspaceId,
+        status: { not: 'VOID' },
+        transactionDate: { gte: startOfPrevYear },
+      },
       include: { category: true },
       orderBy: { transactionDate: 'desc' },
+      take: 2000,
     }),
     prisma.budget.findMany({ where: { workspaceId }, include: { category: true } }),
     prisma.savingsGoal.findMany({ where: { workspaceId } }),
@@ -233,12 +239,18 @@ export async function loadBusinessContextFromDb(
     throw new NotFoundError('Authorized Business workspace not found');
   }
 
+  const startOfPrevYear = new Date(Date.UTC(new Date().getUTCFullYear() - 1, 0, 1));
   const [accounts, transactions, invoices, bills, budgets] = await Promise.all([
     prisma.account.findMany({ where: { workspaceId, isActive: true } }),
     prisma.transaction.findMany({
-      where: { workspaceId, status: { not: 'VOID' } },
+      where: {
+        workspaceId,
+        status: { not: 'VOID' },
+        transactionDate: { gte: startOfPrevYear },
+      },
       include: { category: true },
       orderBy: { transactionDate: 'desc' },
+      take: 2000,
     }),
     prisma.invoice.findMany({
       where: { workspaceId },
@@ -959,4 +971,45 @@ export async function executeBusinessTool(
 
 export function getMonthKeySafe(iso: string): string {
   return getMonthKey(iso);
+}
+
+/**
+ * Estimates compact serialized size of a workspace-scoped summary for diagnostic logs
+ * (never logs actual financial figures or transaction text).
+ */
+export function buildCompactContextDigest(
+  ctx: PersonalWorkspaceContext | BusinessWorkspaceContext
+): { digest: Record<string, unknown>; contextBytes: number } {
+  if (ctx.scope === 'personal') {
+    const s = computePersonalVerifiedSummary(ctx);
+    const digest = {
+      scope: 'personal',
+      currency: s.currency,
+      currentMonth: s.currentMonth,
+      monthlyIncome: s.monthlyIncome,
+      monthlyExpenses: s.monthlyExpenses,
+      netWorth: s.netWorth,
+      topCategories: s.topCategories.slice(0, 5),
+      unpaidBillsCount: s.upcomingBills.length,
+      goalsCount: s.goals.length,
+    };
+    return { digest, contextBytes: Buffer.byteLength(JSON.stringify(digest), 'utf8') };
+  }
+
+  const b = computeBusinessVerifiedSummary(ctx);
+  const digest = {
+    scope: 'business',
+    currency: b.currency,
+    currentMonth: b.currentMonth,
+    monthlyRevenue: b.monthlyRevenue,
+    monthlyExpenses: b.monthlyExpenses,
+    monthlyProfit: b.monthlyProfit,
+    cashBalance: b.cashBalance,
+    totalReceivables: b.totalReceivables,
+    overdueReceivables: b.overdueReceivables,
+    openInvoiceCount: b.openInvoiceCount,
+    totalPayables: b.totalPayables,
+    topExpenseChanges: b.expenseCategories.slice(0, 5),
+  };
+  return { digest, contextBytes: Buffer.byteLength(JSON.stringify(digest), 'utf8') };
 }

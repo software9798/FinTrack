@@ -78,6 +78,8 @@ export function useWorkspaceAiContext(scope: AiWorkspaceScope): {
           })),
         transactions: transactions
           .filter((t) => t.status !== 'archived' && t.workspace === 'personal')
+          .sort((a, b) => b.date.localeCompare(a.date))
+          .slice(0, 250)
           .map((t) => ({
             id: t.id,
             date: t.date,
@@ -151,17 +153,20 @@ export function useWorkspaceAiContext(scope: AiWorkspaceScope): {
           accountType: a.accountType,
           balance: a.balance,
         })),
-      transactions: activeBusiness.transactions.map((t) => ({
-        id: t.id,
-        date: t.date,
-        amount: t.amount,
-        type: t.type,
-        category: t.category,
-        merchant: t.counterparty,
-        description: t.description,
-        isInternalTransfer: Boolean(t.isInternalTransfer || t.type === 'transfer'),
-      })),
-      invoices: activeBusiness.invoices.map((inv) => ({
+      transactions: [...activeBusiness.transactions]
+        .sort((a, b) => b.date.localeCompare(a.date))
+        .slice(0, 250)
+        .map((t) => ({
+          id: t.id,
+          date: t.date,
+          amount: t.amount,
+          type: t.type,
+          category: t.category,
+          merchant: t.counterparty,
+          description: t.description,
+          isInternalTransfer: Boolean(t.isInternalTransfer || t.type === 'transfer'),
+        })),
+      invoices: activeBusiness.invoices.slice(0, 150).map((inv) => ({
         id: inv.id,
         invoiceNumber: inv.invoiceNumber,
         customerName: inv.clientName,
@@ -172,7 +177,7 @@ export function useWorkspaceAiContext(scope: AiWorkspaceScope): {
         balanceDue: inv.balanceDue,
         status: inv.status,
       })),
-      vendorBills: activeBusiness.bills.map((b) => ({
+      vendorBills: activeBusiness.bills.slice(0, 100).map((b) => ({
         id: b.id,
         title: b.title,
         amount: b.amount,

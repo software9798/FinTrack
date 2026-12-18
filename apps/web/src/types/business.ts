@@ -250,6 +250,11 @@ export interface BusinessAiMessage {
   role: 'assistant' | 'user';
   content: string;
   timestamp: string;
+  source?: 'gemini' | 'database-fallback';
+  isAiGenerated?: boolean;
+  fallbackReason?: string;
+  errorCode?: string;
+  retryPrompt?: string;
   highlights?: { label: string; value: string; tone?: 'positive' | 'negative' | 'neutral' }[];
 }
 

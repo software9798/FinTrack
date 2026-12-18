@@ -5,9 +5,12 @@ import {
   BarChart2,
   Check,
   Lightbulb,
+  RefreshCw,
   Send,
+  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
+  Square,
   TrendingUp,
   Wallet,
 } from 'lucide-react';
@@ -30,6 +33,7 @@ export function AiAssistantCard() {
     aiMessages,
     aiSending,
     sendAiPrompt,
+    cancelAiPrompt,
     applySuggestedBudgetAction,
     navigate,
   } = useFinanceStore();
@@ -86,6 +90,30 @@ export function AiAssistantCard() {
           {/* Active Assistant Speech Bubble */}
           {latestAssistant && (
             <div className="rounded-xl border border-violet-200/80 bg-white/90 p-3.5 text-sm leading-relaxed text-slate-800 shadow-xs dark:border-violet-400/25 dark:bg-[#191E46]/85 dark:text-slate-100">
+              {latestAssistant.source === 'database-fallback' && (
+                <div className="mb-1.5 inline-flex items-center gap-1 rounded-md bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-800 dark:text-amber-300">
+                  <ShieldCheck className="h-3 w-3" />
+                  Database Ledger Summary · Not AI-generated
+                </div>
+              )}
+              {latestAssistant.errorCode && (
+                <div className="mb-1.5 flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1 rounded-md bg-rose-500/15 px-2 py-0.5 text-[10px] font-semibold text-rose-700 dark:text-rose-300">
+                    Unavailable ({latestAssistant.errorCode})
+                  </span>
+                  {latestAssistant.retryPrompt && (
+                    <button
+                      type="button"
+                      disabled={aiSending}
+                      onClick={() => void sendAiPrompt(latestAssistant.retryPrompt!, { isRetry: true })}
+                      className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-50 dark:border-white/15 dark:bg-white/10 dark:text-slate-100 cursor-pointer"
+                    >
+                      <RefreshCw className="h-2.5 w-2.5" />
+                      Retry
+                    </button>
+                  )}
+                </div>
+              )}
               <p>{latestAssistant.content}</p>
 
               {latestAssistant.highlights && latestAssistant.highlights.length > 0 && (
@@ -185,14 +213,25 @@ export function AiAssistantCard() {
             className="h-11 w-full rounded-full border border-violet-200 bg-white/95 pl-10 pr-4 text-sm text-slate-900 placeholder:text-slate-400 focus:border-violet-500 focus:outline-none focus:ring-2 focus:ring-violet-500/35 disabled:opacity-60 dark:border-violet-400/30 dark:bg-[#0D122E]/90 dark:text-white dark:placeholder:text-slate-400"
           />
         </div>
-        <button
-          type="submit"
-          disabled={aiSending || !input.trim()}
-          aria-label="Send message to AI Assistant"
-          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-violet-500 to-purple-600 text-white shadow-[0_6px_18px_rgba(139,92,246,0.45)] transition-transform hover:scale-105 hover:from-violet-400 hover:to-purple-500 active:scale-95 disabled:opacity-50 cursor-pointer"
-        >
-          <Send className="h-4 w-4" />
-        </button>
+        {aiSending ? (
+          <button
+            type="button"
+            onClick={cancelAiPrompt}
+            aria-label="Cancel AI Assistant request"
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-rose-300 bg-rose-50 text-rose-600 transition-colors hover:bg-rose-100 dark:border-rose-400/40 dark:bg-rose-500/15 dark:text-rose-300 cursor-pointer"
+          >
+            <Square className="h-3.5 w-3.5 fill-current" />
+          </button>
+        ) : (
+          <button
+            type="submit"
+            disabled={!input.trim()}
+            aria-label="Send message to AI Assistant"
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-violet-500 to-purple-600 text-white shadow-[0_6px_18px_rgba(139,92,246,0.45)] transition-transform hover:scale-105 hover:from-violet-400 hover:to-purple-500 active:scale-95 disabled:opacity-50 cursor-pointer"
+          >
+            <Send className="h-4 w-4" />
+          </button>
+        )}
       </form>
     </Card>
   );

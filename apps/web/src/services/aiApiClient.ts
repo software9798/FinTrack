@@ -34,9 +34,14 @@ export interface AiProposedAction {
   requiresConfirmation: true;
 }
 
+export type AiResponseSource = 'gemini' | 'database-fallback';
+
 export interface AiChatResponse {
   reply: string;
   model: string;
+  source?: AiResponseSource;
+  isAiGenerated?: boolean;
+  fallbackReason?: string;
   scope: AiWorkspaceScope;
   workspaceId: string;
   workspaceName: string;
@@ -280,16 +285,90 @@ interface ApiEnvelope<T> {
   };
 }
 
-async function postAiJson<T>(path: string, body: unknown): Promise<T> {
-  const response = await fetch(resolveApiUrl(`/api/v1/ai${path}`), {
-    method: 'POST',
-    credentials: 'include',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Requested-With': 'FinTrack-Web',
-    },
-    body: JSON.stringify(body),
-  });
+function compactContextPayload(context: WorkspaceAiContextPayload): WorkspaceAiContextPayload {
+  const recentTx = [...context.transactions]
+    .sort((a, b) => b.date.localeCompare(a.date))
+    .slice(0, 250);
+
+  if (context.scope === 'personal') {
+    return {
+      ...context,
+      transactions: recentTx,
+      upcomingBills: context.upcomingBills.slice(0, 100),
+    };
+  }
+
+  return {
+    ...context,
+    transactions: recentTx,
+    invoices: context.invoices.slice(0, 150),
+    vendorBills: context.vendorBills.slice(0, 100),
+  };
+}
+
+async function postAiJson<T>(
+  path: string,
+  body: unknown,
+  options?: { signal?: AbortSignal; timeoutMs?: number }
+): Promise<T> {
+  const timeoutMs = options?.timeoutMs ?? 32_000;
+  const controller = new AbortController();
+  let timedOut = false;
+
+  const onExternalAbort = () => {
+    controller.abort();
+  };
+
+  if (options?.signal) {
+    if (options.signal.aborted) {
+      throw new AiApiError(499, 'AI_CANCELLED', 'Request cancelled.');
+    }
+    options.signal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+
+  let response: Response;
+  try {
+    response = await fetch(resolveApiUrl(`/api/v1/ai${path}`), {
+      method: 'POST',
+      credentials: 'include',
+      signal: controller.signal,
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'FinTrack-Web',
+      },
+      body: JSON.stringify(body),
+    });
+  } catch (err) {
+    if (timedOut) {
+      throw new AiApiError(
+        504,
+        'GEMINI_TIMEOUT',
+        'The AI Finance Assistant took too long to respond. Your FinTrack ledger remains safe — please try again.'
+      );
+    }
+    if (
+      options?.signal?.aborted ||
+      (err instanceof DOMException && err.name === 'AbortError') ||
+      (err instanceof Error && err.name === 'AbortError')
+    ) {
+      throw new AiApiError(499, 'AI_CANCELLED', 'Request cancelled.');
+    }
+    throw new AiApiError(
+      0,
+      'NETWORK_ERROR',
+      'Unable to reach the FinTrack AI server. Please check your connection and try again.'
+    );
+  } finally {
+    clearTimeout(timer);
+    if (options?.signal) {
+      options.signal.removeEventListener('abort', onExternalAbort);
+    }
+  }
 
   let payload: ApiEnvelope<T> | null = null;
   try {
@@ -310,43 +389,88 @@ async function postAiJson<T>(path: string, body: unknown): Promise<T> {
 }
 
 export const aiApiClient = {
-  sendChat(params: {
-    message: string;
-    history?: AiChatTurn[];
-    context: WorkspaceAiContextPayload;
-  }): Promise<AiChatResponse> {
-    return postAiJson<AiChatResponse>('/gateway/chat', params);
+  sendChat(
+    params: {
+      message: string;
+      history?: AiChatTurn[];
+      context: WorkspaceAiContextPayload;
+    },
+    options?: { signal?: AbortSignal; timeoutMs?: number }
+  ): Promise<AiChatResponse> {
+    return postAiJson<AiChatResponse>(
+      '/gateway/chat',
+      {
+        message: params.message,
+        ...(params.history ? { history: params.history.slice(-6) } : {}),
+        context: compactContextPayload(params.context),
+      },
+      { signal: options?.signal, timeoutMs: options?.timeoutMs ?? 32_000 }
+    );
   },
 
-  getForecast(params: {
-    horizonMonths: number;
-    context: WorkspaceAiContextPayload;
-  }): Promise<CashFlowForecastResponse> {
-    return postAiJson<CashFlowForecastResponse>('/gateway/forecast', params);
+  getForecast(
+    params: {
+      horizonMonths: number;
+      context: WorkspaceAiContextPayload;
+    },
+    options?: { signal?: AbortSignal; timeoutMs?: number }
+  ): Promise<CashFlowForecastResponse> {
+    return postAiJson<CashFlowForecastResponse>(
+      '/gateway/forecast',
+      {
+        horizonMonths: params.horizonMonths,
+        context: compactContextPayload(params.context),
+      },
+      { signal: options?.signal, timeoutMs: options?.timeoutMs ?? 20_000 }
+    );
   },
 
-  getAnomalies(params: {
-    context: WorkspaceAiContextPayload;
-  }): Promise<AnomalyDetectionResponse> {
-    return postAiJson<AnomalyDetectionResponse>('/gateway/anomalies', {
-      horizonMonths: 6,
-      context: params.context,
-    });
+  getAnomalies(
+    params: {
+      context: WorkspaceAiContextPayload;
+    },
+    options?: { signal?: AbortSignal; timeoutMs?: number }
+  ): Promise<AnomalyDetectionResponse> {
+    return postAiJson<AnomalyDetectionResponse>(
+      '/gateway/anomalies',
+      {
+        horizonMonths: 6,
+        context: compactContextPayload(params.context),
+      },
+      { signal: options?.signal, timeoutMs: options?.timeoutMs ?? 20_000 }
+    );
   },
 
-  getInsights(params: {
-    context: WorkspaceAiContextPayload;
-  }): Promise<SmartInsightsResponse> {
-    return postAiJson<SmartInsightsResponse>('/gateway/insights', {
-      horizonMonths: 6,
-      context: params.context,
-    });
+  getInsights(
+    params: {
+      context: WorkspaceAiContextPayload;
+    },
+    options?: { signal?: AbortSignal; timeoutMs?: number }
+  ): Promise<SmartInsightsResponse> {
+    return postAiJson<SmartInsightsResponse>(
+      '/gateway/insights',
+      {
+        horizonMonths: 6,
+        context: compactContextPayload(params.context),
+      },
+      { signal: options?.signal, timeoutMs: options?.timeoutMs ?? 20_000 }
+    );
   },
 
-  generateReport(params: {
-    reportKind: AiReportKind;
-    context: WorkspaceAiContextPayload;
-  }): Promise<AiGeneratedReport> {
-    return postAiJson<AiGeneratedReport>('/gateway/report', params);
+  generateReport(
+    params: {
+      reportKind: AiReportKind;
+      context: WorkspaceAiContextPayload;
+    },
+    options?: { signal?: AbortSignal; timeoutMs?: number }
+  ): Promise<AiGeneratedReport> {
+    return postAiJson<AiGeneratedReport>(
+      '/gateway/report',
+      {
+        reportKind: params.reportKind,
+        context: compactContextPayload(params.context),
+      },
+      { signal: options?.signal, timeoutMs: options?.timeoutMs ?? 38_000 }
+    );
   },
 };

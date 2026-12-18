@@ -30,6 +30,27 @@ function parseBigIntId(raw: string, label: string): bigint {
   return BigInt(raw);
 }
 
+function createRequestAbortController(req: Request, res: Response): {
+  signal: AbortSignal;
+  cleanup: () => void;
+} {
+  const controller = new AbortController();
+  const onClose = () => {
+    if (!res.writableEnded && !controller.signal.aborted) {
+      controller.abort();
+    }
+  };
+  req.on('aborted', onClose);
+  res.on('close', onClose);
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      req.off('aborted', onClose);
+      res.off('close', onClose);
+    },
+  };
+}
+
 function assertReportKindAllowedForScope(
   scope: 'personal' | 'business',
   reportKind: AiReportKind
@@ -72,18 +93,26 @@ export async function personalAiChat(req: Request, res: Response): Promise<void>
   }
 
   const context = await loadPersonalContextFromDb(workspaceId);
-  const result = await runWorkspaceAiChat({
-    context,
-    message,
-    history,
-    persistDb: {
-      workspaceIdBigInt: workspaceId,
-      userIdBigInt: userId,
-      conversationId: convBigInt,
-    },
-  });
+  const { signal, cleanup } = createRequestAbortController(req, res);
+  try {
+    const result = await runWorkspaceAiChat({
+      context,
+      message,
+      history,
+      signal,
+      persistDb: {
+        workspaceIdBigInt: workspaceId,
+        userIdBigInt: userId,
+        conversationId: convBigInt,
+      },
+    });
 
-  sendSuccess(res, result);
+    if (!res.writableEnded && !res.destroyed) {
+      sendSuccess(res, result);
+    }
+  } finally {
+    cleanup();
+  }
 }
 
 export async function listPersonalConversations(req: Request, res: Response): Promise<void> {
@@ -207,8 +236,15 @@ export async function generatePersonalAiReport(req: Request, res: Response): Pro
   assertReportKindAllowedForScope('personal', reportKind);
 
   const context = await loadPersonalContextFromDb(workspaceId);
-  const report = await generateAiFinancialReport({ context, reportKind });
-  sendSuccess(res, report);
+  const { signal, cleanup } = createRequestAbortController(req, res);
+  try {
+    const report = await generateAiFinancialReport({ context, reportKind, signal });
+    if (!res.writableEnded && !res.destroyed) {
+      sendSuccess(res, report);
+    }
+  } finally {
+    cleanup();
+  }
 }
 
 /* ============================================================================
@@ -237,18 +273,26 @@ export async function businessAiChat(req: Request, res: Response): Promise<void>
   }
 
   const context = await loadBusinessContextFromDb(workspaceId);
-  const result = await runWorkspaceAiChat({
-    context,
-    message,
-    history,
-    persistDb: {
-      workspaceIdBigInt: workspaceId,
-      userIdBigInt: userId,
-      conversationId: convBigInt,
-    },
-  });
+  const { signal, cleanup } = createRequestAbortController(req, res);
+  try {
+    const result = await runWorkspaceAiChat({
+      context,
+      message,
+      history,
+      signal,
+      persistDb: {
+        workspaceIdBigInt: workspaceId,
+        userIdBigInt: userId,
+        conversationId: convBigInt,
+      },
+    });
 
-  sendSuccess(res, result);
+    if (!res.writableEnded && !res.destroyed) {
+      sendSuccess(res, result);
+    }
+  } finally {
+    cleanup();
+  }
 }
 
 export async function listBusinessConversations(req: Request, res: Response): Promise<void> {
@@ -371,8 +415,15 @@ export async function generateBusinessAiReport(req: Request, res: Response): Pro
   assertReportKindAllowedForScope('business', reportKind);
 
   const context = await loadBusinessContextFromDb(workspaceId);
-  const report = await generateAiFinancialReport({ context, reportKind });
-  sendSuccess(res, report);
+  const { signal, cleanup } = createRequestAbortController(req, res);
+  try {
+    const report = await generateAiFinancialReport({ context, reportKind, signal });
+    if (!res.writableEnded && !res.destroyed) {
+      sendSuccess(res, report);
+    }
+  } finally {
+    cleanup();
+  }
 }
 
 /* ============================================================================
@@ -388,13 +439,21 @@ export async function gatewayAiChat(req: Request, res: Response): Promise<void> 
     context: PersonalWorkspaceContext | BusinessWorkspaceContext;
   };
 
-  const result = await runWorkspaceAiChat({
-    context,
-    message,
-    history,
-  });
+  const { signal, cleanup } = createRequestAbortController(req, res);
+  try {
+    const result = await runWorkspaceAiChat({
+      context,
+      message,
+      history,
+      signal,
+    });
 
-  sendSuccess(res, result);
+    if (!res.writableEnded && !res.destroyed) {
+      sendSuccess(res, result);
+    }
+  } finally {
+    cleanup();
+  }
 }
 
 export async function gatewayForecast(req: Request, res: Response): Promise<void> {
@@ -447,6 +506,13 @@ export async function gatewayGenerateReport(req: Request, res: Response): Promis
   };
 
   assertReportKindAllowedForScope(context.scope, reportKind);
-  const report = await generateAiFinancialReport({ context, reportKind });
-  sendSuccess(res, report);
+  const { signal, cleanup } = createRequestAbortController(req, res);
+  try {
+    const report = await generateAiFinancialReport({ context, reportKind, signal });
+    if (!res.writableEnded && !res.destroyed) {
+      sendSuccess(res, report);
+    }
+  } finally {
+    cleanup();
+  }
 }

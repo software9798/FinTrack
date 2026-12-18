@@ -28,13 +28,28 @@ export type GeminiErrorCode =
   | 'GEMINI_INVALID_REQUEST'
   | 'GEMINI_QUOTA_EXCEEDED'
   | 'GEMINI_TIMEOUT'
+  | 'GEMINI_CANCELLED'
   | 'GEMINI_MALFORMED_RESPONSE'
   | 'GEMINI_UPSTREAM_ERROR';
+
+export type GeminiDiagnosticCause =
+  | 'client_aborted'
+  | 'local_timeout'
+  | 'upstream_timeout'
+  | 'retry_budget_exhausted'
+  | 'quota_exceeded'
+  | 'auth_error'
+  | 'model_unavailable'
+  | 'invalid_request'
+  | 'malformed_response'
+  | 'upstream_error';
 
 export interface GeminiDiagnosticContext {
   operation?: string;
   mimeType?: string;
   fileSizeBytes?: number;
+  contextBytes?: number;
+  toolRound?: number;
 }
 
 export class GeminiServiceError extends Error {
@@ -294,43 +309,105 @@ export function getGeminiHealthStatus(): GeminiHealthStatus {
 const OCR_TIMEOUT_MESSAGE =
   'Gemini AI took too long to respond. Your uploaded document and core FinTrack ledger remain safe — please retry shortly or enter fields manually.';
 const CHAT_TIMEOUT_MESSAGE =
-  'Gemini AI took too long to respond. Your FinTrack ledger remains safe — please try again in a moment.';
+  'The AI Finance Assistant took too long to respond. Your FinTrack ledger remains safe — please try again in a moment.';
+const OCR_INVALID_REQUEST_MESSAGE =
+  'Gemini could not process this document payload. Verify the PDF or image is not corrupted or password-protected, or enter the fields manually.';
+const CHAT_INVALID_REQUEST_MESSAGE =
+  'The AI Finance Assistant could not process this request format. Please shorten or rephrase your question and try again.';
+
+function isOcrOperation(operation?: string): boolean {
+  const op = (operation ?? '').toLowerCase();
+  return op.includes('ocr') || op.includes('receipt') || op.includes('document');
+}
 
 function resolveTimeoutMessage(operation?: string): string {
-  const op = (operation ?? '').toLowerCase();
-  if (op.includes('ocr') || op.includes('receipt') || op.includes('document')) {
-    return OCR_TIMEOUT_MESSAGE;
+  return isOcrOperation(operation) ? OCR_TIMEOUT_MESSAGE : CHAT_TIMEOUT_MESSAGE;
+}
+
+function resolveInvalidRequestMessage(operation?: string): string {
+  return isOcrOperation(operation)
+    ? OCR_INVALID_REQUEST_MESSAGE
+    : CHAT_INVALID_REQUEST_MESSAGE;
+}
+
+function createCancelledError(): GeminiServiceError {
+  return new GeminiServiceError(
+    'GEMINI_CANCELLED',
+    'AI request was cancelled before completion.',
+    499
+  );
+}
+
+function resolveDiagnosticCause(
+  code: GeminiErrorCode,
+  meta?: { timedOutLocally?: boolean; abortedByCaller?: boolean; retryBudgetExhausted?: boolean }
+): GeminiDiagnosticCause {
+  if (meta?.abortedByCaller || code === 'GEMINI_CANCELLED') return 'client_aborted';
+  if (meta?.retryBudgetExhausted) return 'retry_budget_exhausted';
+  switch (code) {
+    case 'GEMINI_TIMEOUT':
+      return meta?.timedOutLocally ? 'local_timeout' : 'upstream_timeout';
+    case 'GEMINI_QUOTA_EXCEEDED':
+      return 'quota_exceeded';
+    case 'GEMINI_PERMISSION_DENIED':
+    case 'GEMINI_API_KEY_MISSING':
+      return 'auth_error';
+    case 'GEMINI_MODEL_UNAVAILABLE':
+      return 'model_unavailable';
+    case 'GEMINI_INVALID_REQUEST':
+      return 'invalid_request';
+    case 'GEMINI_MALFORMED_RESPONSE':
+      return 'malformed_response';
+    default:
+      return 'upstream_error';
   }
-  return CHAT_TIMEOUT_MESSAGE;
 }
 
 async function runWithAbortTimeout<T>(
   timeoutMs: number,
   task: (signal: AbortSignal) => Promise<T>,
-  operation?: string
-): Promise<T> {
+  operation?: string,
+  externalSignal?: AbortSignal
+): Promise<{ result: T; timedOutLocally: false; abortedByCaller: false }> {
+  if (externalSignal?.aborted) {
+    throw createCancelledError();
+  }
+
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let onExternalAbort: (() => void) | undefined;
 
   try {
-    return await Promise.race([
+    const result = await Promise.race([
       task(controller.signal),
       new Promise<never>((_resolve, reject) => {
+        if (externalSignal) {
+          onExternalAbort = () => {
+            controller.abort();
+            reject(createCancelledError());
+          };
+          externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+        }
+
         timer = setTimeout(() => {
           controller.abort();
-          reject(
-            new GeminiServiceError(
-              'GEMINI_TIMEOUT',
-              resolveTimeoutMessage(operation),
-              504,
-              504
-            )
+          const err = new GeminiServiceError(
+            'GEMINI_TIMEOUT',
+            resolveTimeoutMessage(operation),
+            504,
+            504
           );
+          (err as GeminiServiceError & { timedOutLocally?: boolean }).timedOutLocally = true;
+          reject(err);
         }, timeoutMs);
       }),
     ]);
+    return { result, timedOutLocally: false, abortedByCaller: false };
   } finally {
     if (timer) clearTimeout(timer);
+    if (externalSignal && onExternalAbort) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
   }
 }
 
@@ -479,7 +556,7 @@ export function classifyGeminiError(
   ) {
     return new GeminiServiceError(
       'GEMINI_INVALID_REQUEST',
-      'Gemini could not process this document payload. Verify the PDF or image is not corrupted or password-protected, or enter the fields manually.',
+      resolveInvalidRequestMessage(operation),
       400,
       upstreamStatus ?? 400
     );
@@ -501,8 +578,21 @@ function isRetryableGeminiError(err: GeminiServiceError): boolean {
   );
 }
 
-async function sleep(ms: number): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, ms));
+async function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) throw createCancelledError();
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      if (signal) signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(createCancelledError());
+    };
+    if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+  });
 }
 
 function computeBackoffDelayMs(baseDelayMs: number, attempt: number): number {
@@ -519,8 +609,13 @@ export async function generateGeminiWithRetry(params: {
   timeoutMs?: number;
   retryBaseDelayMs?: number;
   model?: string;
+  signal?: AbortSignal;
   diagnostics?: GeminiDiagnosticContext;
 }): Promise<GenerateContentResponse> {
+  if (params.signal?.aborted) {
+    throw createCancelledError();
+  }
+
   const client = getServerGeminiClient();
   const model = params.model ?? resolveGeminiModel('chat');
   const maxRetries = Math.max(0, Math.min(3, params.maxRetries ?? 1));
@@ -531,16 +626,33 @@ export async function generateGeminiWithRetry(params: {
   let lastError: unknown;
 
   for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+    if (params.signal?.aborted) {
+      throw createCancelledError();
+    }
+
     const elapsedTotal = Date.now() - overallStartedAt;
     const remainingBudgetMs = totalBudgetMs - elapsedTotal;
     if (attempt > 0 && remainingBudgetMs < 2_000) {
-      break;
+      logGeminiEvent('error', 'gemini.request.failed', {
+        operation,
+        model,
+        attempt: attempt + 1,
+        maxAttempts: maxRetries + 1,
+        totalDurationMs: elapsedTotal,
+        remainingBudgetMs,
+        errorCode: 'GEMINI_TIMEOUT',
+        diagnosticCause: 'retry_budget_exhausted',
+        httpStatus: 504,
+        contextBytes: params.diagnostics?.contextBytes,
+        toolRound: params.diagnostics?.toolRound,
+      });
+      throw new GeminiServiceError('GEMINI_TIMEOUT', resolveTimeoutMessage(operation), 504, 504);
     }
 
     const attemptTimeoutMs =
       attempt < maxRetries && remainingBudgetMs > 6_000
         ? Math.max(3_000, Math.round(remainingBudgetMs * 0.7))
-        : Math.max(2_000, remainingBudgetMs);
+        : Math.max(1_000, remainingBudgetMs);
 
     const attemptStartedAt = Date.now();
     logGeminiEvent('info', 'gemini.request.start', {
@@ -549,11 +661,14 @@ export async function generateGeminiWithRetry(params: {
       attempt: attempt + 1,
       maxAttempts: maxRetries + 1,
       timeoutMs: attemptTimeoutMs,
+      remainingBudgetMs,
+      contextBytes: params.diagnostics?.contextBytes,
+      toolRound: params.diagnostics?.toolRound,
     });
 
     try {
       const chatThinkingLevel = resolveThinkingLevelForModel(model, ThinkingLevel.MINIMAL);
-      const response = await runWithAbortTimeout(
+      const { result: response } = await runWithAbortTimeout(
         attemptTimeoutMs,
         (abortSignal) =>
           client.models.generateContent({
@@ -570,7 +685,8 @@ export async function generateGeminiWithRetry(params: {
                 : {}),
             },
           }),
-        operation
+        operation,
+        params.signal
       );
 
       logGeminiEvent('info', 'gemini.request.success', {
@@ -578,14 +694,25 @@ export async function generateGeminiWithRetry(params: {
         model,
         attempt: attempt + 1,
         durationMs: Date.now() - attemptStartedAt,
+        totalDurationMs: Date.now() - overallStartedAt,
         httpStatus: 200,
         responseChars: (response.text ?? '').length,
+        contextBytes: params.diagnostics?.contextBytes,
+        toolRound: params.diagnostics?.toolRound,
       });
 
       return response;
     } catch (err) {
       lastError = err;
-      const classified = classifyGeminiError(err, model, operation);
+      const abortedByCaller =
+        Boolean(params.signal?.aborted) ||
+        (err instanceof GeminiServiceError && err.code === 'GEMINI_CANCELLED');
+      const classified = abortedByCaller
+        ? createCancelledError()
+        : classifyGeminiError(err, model, operation);
+      const timedOutLocally = Boolean(
+        err && typeof err === 'object' && (err as { timedOutLocally?: boolean }).timedOutLocally
+      );
       const attemptDurationMs = Date.now() - attemptStartedAt;
       const remainingAfterAttempt = totalBudgetMs - (Date.now() - overallStartedAt);
       const minBudgetForRetry =
@@ -593,22 +720,36 @@ export async function generateGeminiWithRetry(params: {
           ? Math.min(10_000, Math.round(totalBudgetMs * 0.4))
           : 2_500;
       const canRetry =
+        !abortedByCaller &&
         isRetryableGeminiError(classified) &&
         attempt < maxRetries &&
         remainingAfterAttempt >= minBudgetForRetry;
 
       if (!canRetry) {
-        logGeminiEvent('error', 'gemini.request.failed', {
+        const retryBudgetExhausted =
+          !abortedByCaller &&
+          isRetryableGeminiError(classified) &&
+          attempt < maxRetries &&
+          remainingAfterAttempt < minBudgetForRetry;
+        logGeminiEvent(abortedByCaller ? 'warn' : 'error', 'gemini.request.failed', {
           operation,
           model,
           attempt: attempt + 1,
           maxAttempts: maxRetries + 1,
           durationMs: attemptDurationMs,
           totalDurationMs: Date.now() - overallStartedAt,
+          remainingBudgetMs: remainingAfterAttempt,
           errorCode: classified.code,
+          diagnosticCause: resolveDiagnosticCause(classified.code, {
+            timedOutLocally,
+            abortedByCaller,
+            retryBudgetExhausted,
+          }),
           httpStatus: classified.statusCode,
           upstreamStatus: classified.upstreamStatus,
           upstreamReason: sanitizeUpstreamReason(err),
+          contextBytes: params.diagnostics?.contextBytes,
+          toolRound: params.diagnostics?.toolRound,
         });
         throw classified;
       }
@@ -620,12 +761,16 @@ export async function generateGeminiWithRetry(params: {
         attempt: attempt + 1,
         maxAttempts: maxRetries + 1,
         durationMs: attemptDurationMs,
+        remainingBudgetMs: remainingAfterAttempt,
         errorCode: classified.code,
+        diagnosticCause: resolveDiagnosticCause(classified.code, { timedOutLocally }),
         upstreamStatus: classified.upstreamStatus,
         upstreamReason: sanitizeUpstreamReason(err),
         retryDelayMs: delayMs,
+        contextBytes: params.diagnostics?.contextBytes,
+        toolRound: params.diagnostics?.toolRound,
       });
-      await sleep(delayMs);
+      await sleep(delayMs, params.signal);
     }
   }
 
@@ -685,7 +830,7 @@ export async function generateGeminiStructuredJsonWithRetry(params: {
     });
 
     try {
-      const response = await runWithAbortTimeout(
+      const { result: response } = await runWithAbortTimeout(
         attemptTimeoutMs,
         (abortSignal) =>
           client.models.generateContent({

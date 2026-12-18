@@ -735,8 +735,68 @@ test('AI Finance Intelligence Integration: strict workspace isolation, controlle
       assert.equal(missingKeyRes.status, 503);
       assert.equal(missingKeyRes.body.success, false);
       assert.equal(missingKeyRes.body.error.code, 'GEMINI_API_KEY_MISSING');
+
+      // 10. Runtime Gemini timeout -> labeled database fallback for supported Personal & Business questions
+      process.env.GEMINI_API_KEY = 'test-key';
+      setGeminiClientForTesting({
+        models: {
+          generateContent: async () => {
+            const err = new Error('Deadline exceeded');
+            err.name = 'AbortError';
+            throw err;
+          },
+        },
+      });
+
+      const pFallbackRes = await requestJson(server, 'POST', '/api/v1/ai/personal/chat', {
+        cookie: ownerCookie,
+        workspaceId: ownerPersonalWsId,
+        body: { message: 'How much did I spend this month?' },
+      });
+      assert.equal(pFallbackRes.status, 200, JSON.stringify(pFallbackRes.body));
+      assert.equal(pFallbackRes.body.data.source, 'database-fallback');
+      assert.equal(pFallbackRes.body.data.isAiGenerated, false);
+      assert.equal(pFallbackRes.body.data.fallbackReason, 'GEMINI_TIMEOUT');
+      assert.ok(pFallbackRes.body.data.reply.includes('14,500'));
+      assert.ok(!pFallbackRes.body.data.reply.includes('INV-ALPHA-99'));
+
+      const bFallbackRes = await requestJson(server, 'POST', '/api/v1/ai/business/chat', {
+        cookie: ownerCookie,
+        workspaceId: alphaBusinessWsId,
+        body: { message: 'Which invoices are overdue?' },
+      });
+      assert.equal(bFallbackRes.status, 200, JSON.stringify(bFallbackRes.body));
+      assert.equal(bFallbackRes.body.data.source, 'database-fallback');
+      assert.equal(bFallbackRes.body.data.isAiGenerated, false);
+      assert.equal(bFallbackRes.body.data.fallbackReason, 'GEMINI_TIMEOUT');
+      assert.ok(bFallbackRes.body.data.reply.includes('INV-ALPHA-99'));
+      assert.ok(!bFallbackRes.body.data.reply.includes('FreshMart'));
+
+      const advTimeoutRes = await requestJson(server, 'POST', '/api/v1/ai/personal/chat', {
+        cookie: ownerCookie,
+        workspaceId: ownerPersonalWsId,
+        body: { message: 'Should I invest in index funds vs gold next decade?' },
+      });
+      assert.equal(advTimeoutRes.status, 504);
+      assert.equal(advTimeoutRes.body.error.code, 'GEMINI_TIMEOUT');
+      assert.doesNotMatch(advTimeoutRes.body.error.message, /receipt|uploaded document|manual/i);
+
+      // 11. Empty/malformed Gemini response -> 502 GEMINI_MALFORMED_RESPONSE on advanced prompt
+      setGeminiClientForTesting({
+        models: {
+          generateContent: async () => ({ text: '   ', functionCalls: [] } as any),
+        },
+      });
+      const malformedRes = await requestJson(server, 'POST', '/api/v1/ai/business/chat', {
+        cookie: ownerCookie,
+        workspaceId: alphaBusinessWsId,
+        body: { message: 'Draft a board memo analyzing macro interest rate risk on our Series A valuation.' },
+      });
+      assert.equal(malformedRes.status, 502);
+      assert.equal(malformedRes.body.error.code, 'GEMINI_MALFORMED_RESPONSE');
     } finally {
       if (prevKey !== undefined) process.env.GEMINI_API_KEY = prevKey;
+      else delete process.env.GEMINI_API_KEY;
     }
   } finally {
     setGeminiClientForTesting(null);
