@@ -189,7 +189,7 @@ authRouter.post(
   validateBody(loginApiSchema),
   asyncHandler(authWorkspaceCtrl.login)
 );
-authRouter.post('/logout', requireAuth, asyncHandler(authWorkspaceCtrl.logout));
+authRouter.post('/logout', asyncHandler(authWorkspaceCtrl.logout));
 authRouter.post(
   '/forgot-password',
   passwordRecoveryRateLimiter,

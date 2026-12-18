@@ -13,7 +13,13 @@ import { useFinanceStore } from '../hooks/useFinanceStore';
 import { ApiClientError, financeApiClient } from '../services/financeApiClient';
 
 export function LoginPage() {
-  const { completeAuthenticatedSignIn, signInDemo, navigate } = useFinanceStore();
+  const {
+    completeAuthenticatedSignIn,
+    signInDemo,
+    navigate,
+    personalDataSource,
+    authChecking,
+  } = useFinanceStore();
   const [email, setEmail] = useState('saurabh.kumar@fintrack.demo');
   const [password, setPassword] = useState('FinTrack2026!');
   const [submitting, setSubmitting] = useState(false);
@@ -31,6 +37,10 @@ export function LoginPage() {
       return;
     }
     setErrors({});
+    if (!authChecking && personalDataSource === 'local-workspace') {
+      signInDemo('Saurabh Kumar', parsed.data.email);
+      return;
+    }
     setSubmitting(true);
     try {
       const res = await financeApiClient.login({
@@ -145,7 +155,13 @@ export function LoginPage() {
 }
 
 export function RegisterPage() {
-  const { completeAuthenticatedSignIn, signInDemo, navigate } = useFinanceStore();
+  const {
+    completeAuthenticatedSignIn,
+    signInDemo,
+    navigate,
+    personalDataSource,
+    authChecking,
+  } = useFinanceStore();
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -170,6 +186,10 @@ export function RegisterPage() {
       return;
     }
     setErrors({});
+    if (!authChecking && personalDataSource === 'local-workspace') {
+      signInDemo(parsed.data.fullName, parsed.data.email);
+      return;
+    }
     setSubmitting(true);
     try {
       const res = await financeApiClient.register({
@@ -300,7 +320,7 @@ export function RegisterPage() {
 }
 
 export function ForgotPasswordPage() {
-  const { navigate } = useFinanceStore();
+  const { navigate, personalDataSource, authChecking } = useFinanceStore();
   const [email, setEmail] = useState('');
   const [submitted, setSubmitted] = useState(false);
   const [issuedToken, setIssuedToken] = useState<string | null>(null);
@@ -310,6 +330,11 @@ export function ForgotPasswordPage() {
     e.preventDefault();
     if (!email.includes('@')) {
       toast.error('Enter a valid email address.');
+      return;
+    }
+    if (!authChecking && personalDataSource === 'local-workspace') {
+      setSubmitted(true);
+      toast.success('Reset instructions prepared (connect the backend database for live reset tokens).');
       return;
     }
     setSubmitting(true);
@@ -400,7 +425,7 @@ export function ForgotPasswordPage() {
 }
 
 export function ResetPasswordPage() {
-  const { navigate } = useFinanceStore();
+  const { navigate, personalDataSource, authChecking } = useFinanceStore();
   const [token, setToken] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -413,6 +438,11 @@ export function ResetPasswordPage() {
     }
     if (newPassword.length < 8 || !/[A-Za-z]/.test(newPassword) || !/\d/.test(newPassword)) {
       toast.error('Password must be 8+ characters with at least one letter and one number.');
+      return;
+    }
+    if (!authChecking && personalDataSource === 'local-workspace') {
+      toast.success('Password reset verified (Demo Mode). Please sign in.');
+      navigate('/login');
       return;
     }
     setSubmitting(true);
@@ -491,7 +521,7 @@ export function ResetPasswordPage() {
 }
 
 export function VerifyEmailPage() {
-  const { navigate, markEmailVerified } = useFinanceStore();
+  const { navigate, markEmailVerified, personalDataSource, authChecking } = useFinanceStore();
   const [token, setToken] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
@@ -499,6 +529,11 @@ export function VerifyEmailPage() {
     e.preventDefault();
     if (token.trim().length < 16) {
       toast.error('Enter the full email verification token.');
+      return;
+    }
+    if (!authChecking && personalDataSource === 'local-workspace') {
+      markEmailVerified();
+      navigate('/dashboard');
       return;
     }
     setSubmitting(true);

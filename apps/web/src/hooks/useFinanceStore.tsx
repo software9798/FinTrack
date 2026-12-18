@@ -1554,7 +1554,9 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
     personalSyncEpochRef.current += 1;
     businessSyncEpochRef.current += 1;
     businessCategoryIdsRef.current = {};
-    void financeApiClient.logout().catch(() => undefined);
+    if (personalDataSource === 'mysql') {
+      void financeApiClient.logout().catch(() => undefined);
+    }
     setIsAuthenticated(false);
     setEmailVerified(false);
     setUser(DEFAULT_USER_PROFILE);
@@ -1586,7 +1588,7 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
     setGlobalSearch('');
     toast.info('Signed out of FinTrack');
     navigate('/login');
-  }, [navigate]);
+  }, [navigate, personalDataSource]);
 
   const revokeSessionById = useCallback(
     (sessionId: string) => {

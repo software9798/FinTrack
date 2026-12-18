@@ -2,6 +2,7 @@ import type { Prisma, WorkspaceRole } from '@prisma/client';
 import { getPrismaClient } from '../config/database';
 import { serverEnv } from '../config/env';
 import {
+  AppError,
   BadRequestError,
   ConflictError,
   ForbiddenError,
@@ -366,6 +367,31 @@ export async function logoutSession(sessionId: bigint, userId: bigint) {
       },
     });
   });
+}
+
+export async function logoutSessionByToken(rawToken: string | null): Promise<void> {
+  if (!rawToken) return;
+
+  let prisma;
+  try {
+    prisma = getPrismaClient();
+  } catch (err) {
+    if (err instanceof AppError && err.code === 'DATABASE_NOT_CONFIGURED') {
+      return;
+    }
+    throw err;
+  }
+
+  const tokenHash = hashToken(rawToken);
+  const session = await prisma.userSession.findUnique({
+    where: { tokenHash },
+    select: { id: true, userId: true, revokedAt: true },
+  });
+  if (!session || session.revokedAt !== null) {
+    return;
+  }
+
+  await logoutSession(session.id, session.userId);
 }
 
 export async function requestPasswordReset(

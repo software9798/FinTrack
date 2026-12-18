@@ -41,7 +41,11 @@ export async function login(req: Request, res: Response): Promise<void> {
 }
 
 export async function logout(req: Request, res: Response): Promise<void> {
-  await authWorkspaceService.logoutSession(req.authUser!.sessionId, req.authUser!.id);
+  if (req.authUser) {
+    await authWorkspaceService.logoutSession(req.authUser.sessionId, req.authUser.id);
+  } else {
+    await authWorkspaceService.logoutSessionByToken(extractSessionToken(req));
+  }
   clearSessionCookie(res);
   sendSuccess(res, { loggedOut: true });
 }

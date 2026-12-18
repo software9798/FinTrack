@@ -1110,6 +1110,16 @@ test('End-to-end production data persistence, atomic receipt confirmation, rollb
     });
     assert.equal(revokedCheck.status, 401);
 
+    const repeatLogoutRes = await apiJson(server, 'POST', '/api/v1/auth/logout', {
+      cookie: cookieA1,
+    });
+    assert.equal(repeatLogoutRes.status, 200);
+    assert.equal(repeatLogoutRes.json.data.loggedOut, true);
+
+    const anonLogoutRes = await apiJson(server, 'POST', '/api/v1/auth/logout');
+    assert.equal(anonLogoutRes.status, 200);
+    assert.equal(anonLogoutRes.json.data.loggedOut, true);
+
     const loginRes = await apiJson(server, 'POST', '/api/v1/auth/login', {
       body: {
         email: 'saurabh.consistency@example.com',
