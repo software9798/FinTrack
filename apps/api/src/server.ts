@@ -36,7 +36,7 @@ function corsMiddleware(req: Request, res: Response, next: NextFunction): void {
     res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
     res.setHeader(
       'Access-Control-Allow-Headers',
-      'Content-Type,Authorization,X-Request-Id,X-Workspace-Id,X-Workspace-Scope,X-Workspace-Key,X-Workspace-Name,X-Workspace-Currency,X-Workspace-Role,X-Requested-With'
+      'Content-Type,Authorization,X-Request-Id,X-FinTrack-Background,X-Workspace-Id,X-Workspace-Scope,X-Workspace-Key,X-Workspace-Name,X-Workspace-Currency,X-Workspace-Role,X-Requested-With'
     );
     res.setHeader(
       'Access-Control-Expose-Headers',
@@ -54,7 +54,7 @@ function corsMiddleware(req: Request, res: Response, next: NextFunction): void {
 
 export function createApiApp() {
   const app = express();
-  app.set('trust proxy', 1);
+  app.set('trust proxy', loadServerEnv().trustProxyHops);
   app.disable('x-powered-by');
   app.use(requestIdMiddleware);
   app.use(securityHeadersMiddleware);

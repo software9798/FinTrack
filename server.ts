@@ -4,6 +4,7 @@ import dotenv from 'dotenv';
 import express from 'express';
 import { createServer as createViteServer } from 'vite';
 import { disconnectDatabase } from './apps/api/src/config/database';
+import { loadServerEnv } from './apps/api/src/config/env';
 import { csrfProtectionMiddleware } from './apps/api/src/middleware/csrfMiddleware';
 import { errorHandler, notFoundHandler } from './apps/api/src/middleware/errorHandler';
 import { securityHeadersMiddleware } from './apps/api/src/middleware/securityHeadersMiddleware';
@@ -19,7 +20,7 @@ async function startServer() {
   const isProd = process.env.NODE_ENV === 'production';
   const port = Number(process.env.FINTRACK_PORT || process.env.PORT || 3000);
 
-  app.set('trust proxy', 1);
+  app.set('trust proxy', loadServerEnv().trustProxyHops);
   app.disable('x-powered-by');
   app.use(securityHeadersMiddleware);
   app.use(express.json({ limit: '1mb' }));

@@ -98,10 +98,17 @@ export interface BusinessSettingsPayload {
 }
 
 export type AuditActionType =
+  | 'LOGIN_SUCCESS'
+  | 'LOGIN_FAILED'
+  | 'LOGOUT'
   | 'AUTH_LOGIN_SUCCESS'
   | 'AUTH_LOGIN_FAILED'
   | 'AUTH_PASSWORD_CHANGED'
+  | 'PASSWORD_CHANGED'
   | 'SESSION_REVOKED'
+  | 'ALL_OTHER_SESSIONS_REVOKED'
+  | 'DEVICE_RENAMED'
+  | 'SESSION_EXPIRED'
   | 'WORKSPACE_CREATED'
   | 'MEMBER_INVITED'
   | 'MEMBER_ROLE_CHANGED'
@@ -137,14 +144,26 @@ export interface SystemAuditLogEntry {
 
 export interface SystemSessionRecord {
   id: string;
+  deviceName?: string | null;
   deviceLabel: string;
+  deviceType?: 'desktop' | 'mobile' | 'tablet' | 'unknown';
+  deviceVendor?: string | null;
+  deviceModel?: string | null;
+  osName?: string | null;
+  osVersion?: string | null;
   browser: string;
+  browserName?: string | null;
+  browserVersion?: string | null;
   location: string;
+  approxLocation?: string | null;
   ipAddress: string;
   isCurrent: boolean;
   lastActiveAt: string;
+  lastActiveLabel?: string;
+  expiresAt?: string;
   createdAt: string;
   revokedAt: string | null;
+  revocationReason?: string | null;
 }
 
 export interface SystemSupportTicket {
@@ -378,7 +397,9 @@ export const systemApiClient = {
   },
 
   // Sessions
-  listSessions(ctx: SystemWorkspaceHeaders): Promise<{ sessions: SystemSessionRecord[] }> {
+  listSessions(
+    ctx: SystemWorkspaceHeaders
+  ): Promise<{ sessionSource?: 'database' | 'unavailable'; sessions: SystemSessionRecord[] }> {
     return requestJson('/api/v1/system/workspace/sessions', { ctx });
   },
 

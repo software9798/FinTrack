@@ -92,6 +92,20 @@ export async function personalAiChat(req: Request, res: Response): Promise<void>
     }
   }
 
+  const prismaForPref = getPrismaClient();
+  const prefRow = await prismaForPref.userProfile
+    .findUnique({
+      where: { userId },
+      select: { aiContextEnabled: true },
+    })
+    .catch(() => null);
+  if (prefRow && prefRow.aiContextEnabled === false) {
+    throw new ForbiddenError(
+      'AI financial context sharing is disabled in your Privacy & Data settings. Enable it in Settings to ask questions about your ledger.',
+      'AI_CONTEXT_DISABLED'
+    );
+  }
+
   const context = await loadPersonalContextFromDb(workspaceId);
   const { signal, cleanup } = createRequestAbortController(req, res);
   try {

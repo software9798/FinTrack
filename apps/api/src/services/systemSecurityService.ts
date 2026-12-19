@@ -11,10 +11,17 @@
 export type WorkspaceScope = 'personal' | 'business';
 
 export type AuditActionType =
+  | 'LOGIN_SUCCESS'
+  | 'LOGIN_FAILED'
+  | 'LOGOUT'
   | 'AUTH_LOGIN_SUCCESS'
   | 'AUTH_LOGIN_FAILED'
   | 'AUTH_PASSWORD_CHANGED'
+  | 'PASSWORD_CHANGED'
   | 'SESSION_REVOKED'
+  | 'ALL_OTHER_SESSIONS_REVOKED'
+  | 'DEVICE_RENAMED'
+  | 'SESSION_EXPIRED'
   | 'WORKSPACE_CREATED'
   | 'MEMBER_INVITED'
   | 'MEMBER_ROLE_CHANGED'
@@ -270,9 +277,15 @@ export function sanitizeAuditMetadata(input: unknown, depth = 0): unknown {
  */
 export function normalizeAuditIp(rawIp: string | undefined | null): string {
   const cleaned = String(rawIp ?? '').split(',')[0].trim();
-  if (!cleaned) return '127.0.0.1';
-  if (cleaned === '::1' || cleaned === '::ffff:127.0.0.1') return '127.0.0.1';
-  return cleaned.replace(/^::ffff:/, '').slice(0, 45);
+  if (!cleaned) return 'IP unavailable';
+  const stripped = cleaned.replace(/^::ffff:/i, '').slice(0, 45);
+  if (
+    process.env.NODE_ENV === 'production' &&
+    (stripped === '::1' || stripped.startsWith('127.'))
+  ) {
+    return 'IP unavailable';
+  }
+  return stripped;
 }
 
 export function normalizeAuditUserAgent(rawUa: string | undefined | null): string {

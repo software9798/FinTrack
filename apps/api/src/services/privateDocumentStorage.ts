@@ -79,7 +79,7 @@ export interface ObjectStorageConfig {
 export type R2StorageConfig = ObjectStorageConfig;
 
 export interface DocumentStorageHealthStatus {
-  driver: DocumentStorageDriver;
+  driver: DocumentStorageDriver | 'invalid';
   configured: boolean;
   region: string | null;
   bucketConfigured: boolean;
@@ -381,7 +381,7 @@ export function getDocumentStorageStatus(): DocumentStorageHealthStatus {
     driver = getConfiguredStorageDriver();
   } catch (err) {
     return {
-      driver: 'supabase',
+      driver: 'invalid',
       configured: false,
       region: (process.env.DOCUMENT_S3_REGION || '').trim() || null,
       bucketConfigured: Boolean(process.env.DOCUMENT_S3_BUCKET?.trim()),

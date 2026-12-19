@@ -148,7 +148,7 @@ export function BusinessAiAssistantCard() {
                   className="flex items-center gap-2 rounded-xl border border-violet-200/80 bg-white/80 px-2.5 py-2 text-left text-xs font-medium text-slate-700 transition-all hover:border-violet-400 hover:bg-violet-50 hover:text-violet-900 disabled:opacity-50 dark:border-violet-400/25 dark:bg-[#191F4A]/70 dark:text-slate-200 dark:hover:border-violet-400/60 dark:hover:bg-violet-500/20 dark:hover:text-white cursor-pointer"
                 >
                   <Icon className="h-3.5 w-3.5 shrink-0 text-violet-500 dark:text-cyan-400" />
-                  <span className="truncate leading-snug">{item.label}</span>
+                  <span className="leading-snug">{item.label}</span>
                 </button>
               );
             })}

@@ -1,7 +1,13 @@
 import crypto from 'node:crypto';
 import type { Request, Response } from 'express';
 import { checkDatabaseHealth, getPrismaClient } from '../config/database';
+import { loadServerEnv } from '../config/env';
+import { extractSessionToken } from '../middleware/authMiddleware';
+import * as authWorkspaceService from '../services/authWorkspaceService';
+import * as accountSettingsService from '../services/accountSettingsService';
 import { auditWorkspaceConsistency } from '../services/reconciliationService';
+import { extractClientIp, maskIpAddress } from '../services/sessionMetadataService';
+import { validatePanFormat } from '../services/totpCryptoService';
 import {
   createWorkspaceSupportTicket,
   getBusinessSettingsRecord,
@@ -33,7 +39,8 @@ import {
   type WorkspaceScope,
 } from '../services/systemSecurityService';
 import { sendSuccess } from '../utils/apiResponse';
-import { BadRequestError, ForbiddenError, NotFoundError } from '../utils/appError';
+import { BadRequestError, ForbiddenError, NotFoundError, UnauthorizedError } from '../utils/appError';
+import { hashToken, parseBigIntId } from '../utils/security';
 
 function resolveStrictWorkspaceHeader(req: Request): {
   workspaceScope: WorkspaceScope;
@@ -83,11 +90,32 @@ function resolveStrictWorkspaceHeader(req: Request): {
 }
 
 function getClientIp(req: Request): string {
-  const fwd = req.headers['x-forwarded-for'];
-  if (typeof fwd === 'string' && fwd.trim()) {
-    return fwd.split(',')[0].trim();
+  const env = loadServerEnv();
+  const info = extractClientIp(req, {
+    trustProxyHops: env.trustProxyHops,
+    isProduction: env.nodeEnv === 'production',
+  });
+  return info.ipAddress ?? 'IP unavailable';
+}
+
+async function resolveAuthenticatedSessionFromRequest(
+  req: Request
+): Promise<{ userId: bigint; sessionId: bigint } | null> {
+  const rawToken = extractSessionToken(req);
+  if (!rawToken) return null;
+  try {
+    const prisma = getPrismaClient();
+    const session = await prisma.userSession.findUnique({
+      where: { tokenHash: hashToken(rawToken) },
+      select: { id: true, userId: true, revokedAt: true, expiresAt: true },
+    });
+    if (!session || session.revokedAt !== null || session.expiresAt.getTime() <= Date.now()) {
+      return null;
+    }
+    return { userId: session.userId, sessionId: session.id };
+  } catch {
+    return null;
   }
-  return req.ip || req.socket.remoteAddress || '127.0.0.1';
 }
 
 /* ============================================================================
@@ -251,6 +279,33 @@ export async function workspaceGetPersonalSettings(req: Request, res: Response):
       'PERSONAL_WORKSPACE_REQUIRED'
     );
   }
+  const authSession = await resolveAuthenticatedSessionFromRequest(req);
+  if (authSession) {
+    const full = await accountSettingsService.getFullUserProfile(authSession.userId);
+    sendSuccess(res, {
+      source: 'database',
+      settings: {
+        fullName: full.profile.fullName,
+        email: full.email,
+        emailVerified: full.emailVerified,
+        phoneVerified: full.phoneVerified,
+        phone: full.profile.phone,
+        defaultCurrency: full.profile.preferredCurrency,
+        timezone: full.profile.timezone,
+        theme: full.profile.themePreference,
+        security: {
+          twoFactorEnabled: full.twoFactorEnabled,
+          loginAlertsEnabled: full.profile.loginAlertsEnabled,
+          sessionTimeoutMinutes: full.profile.idleTimeoutMinutes,
+          revokeOnPasswordChange: true,
+        },
+        notificationPreferences: { ...DEFAULT_NOTIFICATION_PREFERENCES },
+        updatedAt: full.profile.updatedAt?.toISOString() ?? new Date().toISOString(),
+      },
+      passwordChangedAt: '',
+    });
+    return;
+  }
   const result = await getPersonalSettings();
   sendSuccess(res, result);
 }
@@ -265,6 +320,55 @@ export async function workspaceUpdatePersonalSettings(req: Request, res: Respons
   }
 
   const patch = req.body as Record<string, unknown>;
+  const authSession = await resolveAuthenticatedSessionFromRequest(req);
+  if (authSession) {
+    const secPatch = (patch.security as Record<string, unknown> | undefined) ?? undefined;
+    // Never permit toggling twoFactorEnabled directly — real TOTP enrollment/disable endpoints are mandatory.
+    const updated = await accountSettingsService.updateFullUserProfile(
+      authSession.userId,
+      {
+        ...(typeof patch.fullName === 'string' ? { fullName: patch.fullName } : {}),
+        ...(typeof patch.phone === 'string' ? { phone: patch.phone } : {}),
+        ...(typeof patch.defaultCurrency === 'string'
+          ? { preferredCurrency: patch.defaultCurrency }
+          : {}),
+        ...(typeof patch.timezone === 'string' ? { timezone: patch.timezone } : {}),
+        ...(patch.theme === 'dark' || patch.theme === 'light'
+          ? { themePreference: patch.theme }
+          : {}),
+        ...(typeof secPatch?.loginAlertsEnabled === 'boolean'
+          ? { loginAlertsEnabled: secPatch.loginAlertsEnabled }
+          : {}),
+        ...(typeof secPatch?.sessionTimeoutMinutes === 'number' &&
+        [15, 30, 60, 120].includes(secPatch.sessionTimeoutMinutes)
+          ? { idleTimeoutMinutes: secPatch.sessionTimeoutMinutes }
+          : {}),
+      },
+      { ipAddress: getClientIp(req), userAgent: req.get('user-agent') }
+    );
+    sendSuccess(res, {
+      source: 'database',
+      settings: {
+        fullName: updated.profile.fullName,
+        email: updated.email,
+        emailVerified: updated.emailVerified,
+        phone: updated.profile.phone,
+        defaultCurrency: updated.profile.preferredCurrency,
+        timezone: updated.profile.timezone,
+        theme: updated.profile.themePreference,
+        security: {
+          twoFactorEnabled: updated.twoFactorEnabled,
+          loginAlertsEnabled: updated.profile.loginAlertsEnabled,
+          sessionTimeoutMinutes: updated.profile.idleTimeoutMinutes,
+          revokeOnPasswordChange: true,
+        },
+        notificationPreferences: { ...DEFAULT_NOTIFICATION_PREFERENCES },
+        updatedAt: updated.profile.updatedAt?.toISOString() ?? new Date().toISOString(),
+      },
+    });
+    return;
+  }
+
   const updated = await updatePersonalSettings(patch);
 
   if (patch.notificationPreferences && typeof patch.notificationPreferences === 'object') {
@@ -396,13 +500,88 @@ export async function workspaceUpdateBusinessSettings(req: Request, res: Respons
 
 export async function workspaceListSessions(req: Request, res: Response): Promise<void> {
   resolveStrictWorkspaceHeader(req);
+  const authSession = await resolveAuthenticatedSessionFromRequest(req);
+  if (authSession) {
+    const realSessions = await authWorkspaceService.listUserSessions(
+      authSession.userId,
+      authSession.sessionId
+    );
+    sendSuccess(res, {
+      sessionSource: 'database',
+      sessions: realSessions.map((s) => ({
+        id: s.id.toString(),
+        deviceName: s.deviceName,
+        deviceLabel: s.deviceLabel,
+        deviceType: s.deviceType,
+        deviceVendor: s.deviceVendor,
+        deviceModel: s.deviceModel,
+        osName: s.osName,
+        osVersion: s.osVersion,
+        browser: s.browserName
+          ? `${s.browserName}${s.browserVersion ? ` ${s.browserVersion}` : ''}`
+          : 'Unknown browser',
+        browserName: s.browserName,
+        browserVersion: s.browserVersion,
+        location: s.approxLocation ?? 'Location unavailable',
+        approxLocation: s.approxLocation,
+        ipAddress: s.ipAddress,
+        isCurrent: s.isCurrent,
+        lastActiveAt: s.lastActiveAt.toISOString(),
+        lastActiveLabel: s.lastActiveLabel,
+        expiresAt: s.expiresAt.toISOString(),
+        createdAt: s.createdAt.toISOString(),
+        revokedAt: s.revokedAt ? s.revokedAt.toISOString() : null,
+        revocationReason: s.revocationReason,
+      })),
+    });
+    return;
+  }
+
   const sessions = await listActiveSessions();
-  sendSuccess(res, { sessions });
+  sendSuccess(res, { sessionSource: 'unavailable', sessions });
 }
 
 export async function workspaceRevokeSession(req: Request, res: Response): Promise<void> {
   const ctx = resolveStrictWorkspaceHeader(req);
   const sessionId = String(req.params.sessionId ?? '').trim();
+  const authSession = await resolveAuthenticatedSessionFromRequest(req);
+
+  if (authSession) {
+    const targetId = parseBigIntId(sessionId, 'sessionId');
+    await authWorkspaceService.revokeUserSession(
+      authSession.userId,
+      targetId,
+      authSession.sessionId,
+      { ipAddress: getClientIp(req), userAgent: req.get('user-agent') ?? null }
+    );
+    const remaining = await authWorkspaceService.listUserSessions(
+      authSession.userId,
+      authSession.sessionId
+    );
+    sendSuccess(res, {
+      revoked: true,
+      sessions: remaining.map((s) => ({
+        id: s.id.toString(),
+        deviceName: s.deviceName,
+        deviceLabel: s.deviceLabel,
+        deviceType: s.deviceType,
+        osName: s.osName,
+        osVersion: s.osVersion,
+        browser: s.browserName ?? 'Unknown browser',
+        location: s.approxLocation ?? 'Location unavailable',
+        approxLocation: s.approxLocation,
+        ipAddress: s.ipAddress,
+        isCurrent: s.isCurrent,
+        lastActiveAt: s.lastActiveAt.toISOString(),
+        lastActiveLabel: s.lastActiveLabel,
+        expiresAt: s.expiresAt.toISOString(),
+        createdAt: s.createdAt.toISOString(),
+        revokedAt: null,
+      })),
+    });
+    return;
+  }
+
   const result = await revokeSessionById(sessionId);
   if (!result.revoked) {
     throw new BadRequestError(
@@ -433,6 +612,42 @@ export async function workspaceRevokeSession(req: Request, res: Response): Promi
 
 export async function workspaceRevokeOtherSessions(req: Request, res: Response): Promise<void> {
   const ctx = resolveStrictWorkspaceHeader(req);
+  const authSession = await resolveAuthenticatedSessionFromRequest(req);
+
+  if (authSession) {
+    const result = await authWorkspaceService.revokeOtherUserSessions(
+      authSession.userId,
+      authSession.sessionId,
+      { ipAddress: getClientIp(req), userAgent: req.get('user-agent') ?? null }
+    );
+    const remaining = await authWorkspaceService.listUserSessions(
+      authSession.userId,
+      authSession.sessionId
+    );
+    sendSuccess(res, {
+      revokedCount: result.revokedCount,
+      sessions: remaining.map((s) => ({
+        id: s.id.toString(),
+        deviceName: s.deviceName,
+        deviceLabel: s.deviceLabel,
+        deviceType: s.deviceType,
+        osName: s.osName,
+        osVersion: s.osVersion,
+        browser: s.browserName ?? 'Unknown browser',
+        location: s.approxLocation ?? 'Location unavailable',
+        approxLocation: s.approxLocation,
+        ipAddress: s.ipAddress,
+        isCurrent: s.isCurrent,
+        lastActiveAt: s.lastActiveAt.toISOString(),
+        lastActiveLabel: s.lastActiveLabel,
+        expiresAt: s.expiresAt.toISOString(),
+        createdAt: s.createdAt.toISOString(),
+        revokedAt: null,
+      })),
+    });
+    return;
+  }
+
   const result = await revokeAllOtherSessions();
 
   await recordWorkspaceAuditEvent({
@@ -440,7 +655,7 @@ export async function workspaceRevokeOtherSessions(req: Request, res: Response):
     workspaceKey: ctx.workspaceKey,
     workspaceName: ctx.workspaceName,
     actorRole: ctx.actorRole,
-    action: 'SESSION_REVOKED',
+    action: 'ALL_OTHER_SESSIONS_REVOKED',
     severity: 'warning',
     entityType: 'UserSession',
     entityId: 'all-others',
@@ -596,8 +811,8 @@ export async function authListAuditLogs(req: Request, res: Response): Promise<vo
       action: row.action,
       entityType: row.entityType,
       entityId: row.entityId,
-      ipAddress: row.ipAddress ?? '127.0.0.1',
-      userAgent: row.userAgent ?? 'FinTrack Client',
+      ipAddress: maskIpAddress(row.ipAddress),
+      userAgent: row.userAgent ?? 'Unknown client',
       before: sanitizeAuditMetadata(row.beforeJson),
       after: sanitizeAuditMetadata(row.afterJson),
       createdAt: row.createdAt.toISOString(),
@@ -695,21 +910,39 @@ export async function authUpdateNotificationPreferences(
 export async function authGetBusinessInvoiceSettings(req: Request, res: Response): Promise<void> {
   const prisma = getPrismaClient();
   const ws = req.workspaceContext!;
+  const userId = req.authUser!.id;
   const business = await prisma.business.findUnique({ where: { workspaceId: ws.id } });
   if (!business) {
     throw new NotFoundError('Business profile not found for active workspace.');
   }
 
-  const setting = await prisma.setting.findFirst({
-    where: { workspaceId: ws.id, settingKey: 'business_invoice_settings' },
-  });
+  const [setting, notifRow] = await Promise.all([
+    prisma.setting.findFirst({
+      where: { workspaceId: ws.id, settingKey: 'business_invoice_settings' },
+    }),
+    prisma.setting.findUnique({
+      where: {
+        workspaceId_userId_settingKey: {
+          workspaceId: ws.id,
+          userId,
+          settingKey: 'notification_preferences',
+        },
+      },
+    }),
+  ]);
 
   const invoiceSettings: InvoiceSettingsConfig = {
     ...DEFAULT_INVOICE_SETTINGS,
     ...((setting?.settingValue as Partial<InvoiceSettingsConfig> | undefined) ?? {}),
   };
+  const notificationPreferences: NotificationPreferences = {
+    ...DEFAULT_NOTIFICATION_PREFERENCES,
+    ...((notifRow?.settingValue as Partial<NotificationPreferences> | undefined) ?? {}),
+  };
 
   sendSuccess(res, {
+    role: ws.role,
+    canEdit: ws.role === 'OWNER' || ws.role === 'ADMIN',
     business: {
       id: business.id.toString(),
       workspaceId: business.workspaceId.toString(),
@@ -718,6 +951,8 @@ export async function authGetBusinessInvoiceSettings(req: Request, res: Response
       businessType: business.businessType,
       industry: business.industry,
       taxId: business.taxId,
+      panNumber: business.panNumber,
+      logoUrl: business.logoUrl,
       contactEmail: business.contactEmail,
       contactPhone: business.contactPhone,
       baseCurrency: business.baseCurrency,
@@ -728,6 +963,7 @@ export async function authGetBusinessInvoiceSettings(req: Request, res: Response
       website: business.website,
     },
     invoiceSettings,
+    notificationPreferences,
   });
 }
 
@@ -748,6 +984,14 @@ export async function authUpdateBusinessInvoiceSettings(
     body.gstin = check.normalized;
   }
 
+  if (typeof body.pan === 'string' && body.pan.trim()) {
+    const panCheck = validatePanFormat(body.pan);
+    if (!panCheck.valid) {
+      throw new BadRequestError(panCheck.error ?? 'Invalid PAN.', undefined, 'INVALID_PAN');
+    }
+    body.pan = panCheck.normalized;
+  }
+
   const business = await prisma.business.findUnique({ where: { workspaceId: ws.id } });
   if (!business) {
     throw new NotFoundError('Business profile not found for active workspace.');
@@ -761,6 +1005,7 @@ export async function authUpdateBusinessInvoiceSettings(
       ...(typeof body.businessType === 'string' ? { businessType: body.businessType } : {}),
       ...(typeof body.industry === 'string' ? { industry: body.industry } : {}),
       ...(typeof body.gstin === 'string' ? { taxId: body.gstin || null } : {}),
+      ...(typeof body.pan === 'string' ? { panNumber: body.pan || null } : {}),
       ...(typeof body.contactEmail === 'string' ? { contactEmail: body.contactEmail || null } : {}),
       ...(typeof body.contactPhone === 'string' ? { contactPhone: body.contactPhone || null } : {}),
       ...(typeof body.address === 'string' ? { addressLine1: body.address || null } : {}),
@@ -768,6 +1013,9 @@ export async function authUpdateBusinessInvoiceSettings(
       ...(typeof body.country === 'string' ? { country: body.country || null } : {}),
       ...(typeof body.website === 'string' ? { website: body.website || null } : {}),
       ...(typeof body.defaultCurrency === 'string' ? { baseCurrency: body.defaultCurrency } : {}),
+      ...(typeof body.fiscalYearStartMonth === 'number'
+        ? { fiscalYearStartMonth: body.fiscalYearStartMonth }
+        : {}),
     },
   });
 
@@ -797,6 +1045,40 @@ export async function authUpdateBusinessInvoiceSettings(
     });
   }
 
+  let savedNotifPrefs: NotificationPreferences | undefined;
+  if (body.notificationPreferences && typeof body.notificationPreferences === 'object') {
+    const existingNotif = await prisma.setting.findUnique({
+      where: {
+        workspaceId_userId_settingKey: {
+          workspaceId: ws.id,
+          userId,
+          settingKey: 'notification_preferences',
+        },
+      },
+    });
+    savedNotifPrefs = {
+      ...DEFAULT_NOTIFICATION_PREFERENCES,
+      ...((existingNotif?.settingValue as Partial<NotificationPreferences> | undefined) ?? {}),
+      ...(body.notificationPreferences as Partial<NotificationPreferences>),
+    };
+    await prisma.setting.upsert({
+      where: {
+        workspaceId_userId_settingKey: {
+          workspaceId: ws.id,
+          userId,
+          settingKey: 'notification_preferences',
+        },
+      },
+      create: {
+        workspaceId: ws.id,
+        userId,
+        settingKey: 'notification_preferences',
+        settingValue: savedNotifPrefs as unknown as object,
+      },
+      update: { settingValue: savedNotifPrefs as unknown as object },
+    });
+  }
+
   await prisma.auditLog.create({
     data: {
       workspaceId: ws.id,
@@ -809,6 +1091,7 @@ export async function authUpdateBusinessInvoiceSettings(
       afterJson: sanitizeAuditMetadata({
         displayName: updatedBusiness.displayName,
         taxId: updatedBusiness.taxId,
+        panNumber: updatedBusiness.panNumber,
         invoicePrefix: invoiceSettings.prefix,
         paymentTermsDays: invoiceSettings.paymentTermsDays,
       }) as object,
@@ -821,10 +1104,46 @@ export async function authUpdateBusinessInvoiceSettings(
       displayName: updatedBusiness.displayName,
       legalName: updatedBusiness.legalName,
       taxId: updatedBusiness.taxId,
+      panNumber: updatedBusiness.panNumber,
       baseCurrency: updatedBusiness.baseCurrency,
+      fiscalYearStartMonth: updatedBusiness.fiscalYearStartMonth,
     },
     invoiceSettings,
+    ...(savedNotifPrefs ? { notificationPreferences: savedNotifPrefs } : {}),
   });
+}
+
+export async function authExportBusinessData(req: Request, res: Response): Promise<void> {
+  const ws = req.workspaceContext!;
+  const userId = req.authUser!.id;
+  const data = await accountSettingsService.exportBusinessWorkspaceData(ws.id, userId, {
+    ipAddress: getClientIp(req),
+    userAgent: req.get('user-agent'),
+  });
+  sendSuccess(res, data);
+}
+
+export async function runCronReminders(req: Request, res: Response): Promise<void> {
+  const env = loadServerEnv();
+  if (!env.cronSecret) {
+    res.status(503).json({
+      success: false,
+      error: {
+        code: 'CRON_SECRET_NOT_CONFIGURED',
+        message: 'Configure CRON_SECRET on the backend to enable scheduled reminder sweeps.',
+      },
+    });
+    return;
+  }
+  const authHeader = req.get('authorization') ?? '';
+  const provided = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  const a = Buffer.from(provided, 'utf8');
+  const b = Buffer.from(env.cronSecret, 'utf8');
+  if (!provided || a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    throw new UnauthorizedError('Invalid scheduled reminder authorization secret.');
+  }
+  const summary = await accountSettingsService.runScheduledReminderSweep();
+  sendSuccess(res, summary);
 }
 
 export async function authListSupportTickets(req: Request, res: Response): Promise<void> {

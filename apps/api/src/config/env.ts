@@ -403,12 +403,36 @@ export interface ServerEnv {
   corsAllowedOrigins: string[];
   sessionSigningSecret: string;
   sessionTtlHours: number;
+  trustProxyHops: number;
+  ipGeolocationProvider: 'none' | 'ipwho.is' | 'ipapi.co';
+  ipGeolocationTimeoutMs: number;
+  totpEncryptionKey: string;
+  resendApiKey: string | undefined;
+  emailFrom: string | undefined;
+  twilioAccountSid: string | undefined;
+  twilioAuthToken: string | undefined;
+  twilioFromNumber: string | undefined;
+  cronSecret: string | undefined;
 }
 
 function parseOptionalPositiveInt(raw: string | undefined): number | undefined {
   if (!raw?.trim()) return undefined;
   const n = Number(raw.trim());
   return Number.isFinite(n) && n > 0 ? Math.round(n) : undefined;
+}
+
+function parseTrustProxyHops(raw: string | undefined): number {
+  if (!raw?.trim()) return 1;
+  const n = Number(raw.trim());
+  if (!Number.isFinite(n)) return 1;
+  return Math.max(0, Math.min(5, Math.floor(n)));
+}
+
+function parseIpGeolocationProvider(raw: string | undefined): 'none' | 'ipwho.is' | 'ipapi.co' {
+  const cleaned = (raw ?? 'none').trim().toLowerCase();
+  if (cleaned === 'ipwho.is' || cleaned === 'ipwhois') return 'ipwho.is';
+  if (cleaned === 'ipapi.co' || cleaned === 'ipapi') return 'ipapi.co';
+  return 'none';
 }
 
 export function loadServerEnv(): ServerEnv {
@@ -434,6 +458,13 @@ export function loadServerEnv(): ServerEnv {
 
   // Render injects PORT dynamically; always prioritize PORT over API_PORT
   const resolvedPort = Number(process.env.PORT || process.env.API_PORT || 4000);
+  const geoTimeoutRaw = Number(process.env.IP_GEOLOCATION_TIMEOUT_MS ?? 1800);
+  const ipGeolocationTimeoutMs = Number.isFinite(geoTimeoutRaw)
+    ? Math.max(400, Math.min(4000, Math.round(geoTimeoutRaw)))
+    : 1800;
+
+  const sessionSigningSecret =
+    process.env.SESSION_SIGNING_SECRET?.trim() || EPHEMERAL_SIGNING_SECRET;
 
   return {
     nodeEnv: process.env.NODE_ENV || 'development',
@@ -446,9 +477,18 @@ export function loadServerEnv(): ServerEnv {
     databaseProviderHint: parsedDb.providerHint,
     appUrl: normalizedAppUrl,
     corsAllowedOrigins: Array.from(new Set(origins)),
-    sessionSigningSecret:
-      process.env.SESSION_SIGNING_SECRET?.trim() || EPHEMERAL_SIGNING_SECRET,
+    sessionSigningSecret,
     sessionTtlHours: Number(process.env.SESSION_TTL_HOURS || 168), // 7 days
+    trustProxyHops: parseTrustProxyHops(process.env.TRUST_PROXY_HOPS),
+    ipGeolocationProvider: parseIpGeolocationProvider(process.env.IP_GEOLOCATION_PROVIDER),
+    ipGeolocationTimeoutMs,
+    totpEncryptionKey: process.env.TOTP_ENCRYPTION_KEY?.trim() || sessionSigningSecret,
+    resendApiKey: process.env.RESEND_API_KEY?.trim() || undefined,
+    emailFrom: process.env.EMAIL_FROM?.trim() || undefined,
+    twilioAccountSid: process.env.TWILIO_ACCOUNT_SID?.trim() || undefined,
+    twilioAuthToken: process.env.TWILIO_AUTH_TOKEN?.trim() || undefined,
+    twilioFromNumber: process.env.TWILIO_FROM_NUMBER?.trim() || undefined,
+    cronSecret: process.env.CRON_SECRET?.trim() || undefined,
   };
 }
 

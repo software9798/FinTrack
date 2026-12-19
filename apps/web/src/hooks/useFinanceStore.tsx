@@ -312,11 +312,21 @@ function buildUserInitials(name: string): string {
     .toUpperCase();
 }
 
-const DEFAULT_USER_PROFILE: typeof DEMO_DATA_METADATA.user = {
+export interface AuthenticatedUserView {
+  id?: string;
+  name: string;
+  email: string;
+  plan: string;
+  initials: string;
+  avatarUrl?: string | null;
+}
+
+const DEFAULT_USER_PROFILE: AuthenticatedUserView = {
   name: 'FinTrack Account',
   email: '',
   plan: 'FinTrack Workspace',
   initials: 'FT',
+  avatarUrl: null,
 };
 
 function mapApiMemberRole(raw: unknown): 'Owner' | 'Admin' | 'Accountant' | 'Employee' {
@@ -379,10 +389,20 @@ interface FinanceStoreValue {
 
   // Theme, Auth & Sessions
   theme: 'dark' | 'light';
+  themePreference: 'dark' | 'light' | 'system';
+  setThemePreference: (pref: 'dark' | 'light' | 'system') => void;
   toggleTheme: () => void;
-  user: typeof DEMO_DATA_METADATA.user;
+  user: AuthenticatedUserView;
   emailVerified: boolean;
   markEmailVerified: () => void;
+  applyProfileUpdate: (patch: {
+    id?: string;
+    fullName?: string;
+    email?: string;
+    avatarUrl?: string | null;
+    emailVerified?: boolean;
+    themePreference?: 'dark' | 'light' | 'system';
+  }) => void;
   isAuthenticated: boolean;
   refreshPersonalWorkspace: () => Promise<void>;
   retryPersonalSync: () => Promise<void>;
@@ -695,11 +715,27 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
   const [businessDateFilter, setBusinessDateFilter] =
     useState<BusinessDateFilter>('this_month');
 
-  const [theme, setTheme] = useState<'dark' | 'light'>('dark');
+  const [themePreference, setThemePreferenceState] = useState<'dark' | 'light' | 'system'>(() => {
+    if (typeof window === 'undefined') return 'dark';
+    try {
+      const saved = window.localStorage.getItem('fintrack_theme_preference');
+      if (saved === 'dark' || saved === 'light' || saved === 'system') return saved;
+    } catch {
+      // ignore storage errors
+    }
+    return 'dark';
+  });
+  const [systemPrefersDark, setSystemPrefersDark] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return true;
+    return window.matchMedia('(prefers-color-scheme: dark)').matches;
+  });
+  const theme: 'dark' | 'light' =
+    themePreference === 'system' ? (systemPrefersDark ? 'dark' : 'light') : themePreference;
+
   const [authChecking, setAuthChecking] = useState(true);
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [emailVerified, setEmailVerified] = useState(false);
-  const [user, setUser] = useState(DEFAULT_USER_PROFILE);
+  const [user, setUser] = useState<AuthenticatedUserView>(DEFAULT_USER_PROFILE);
   const [personalWorkspaceId, setPersonalWorkspaceId] = useState<string | null>(null);
   const [personalDataSource, setPersonalDataSource] = useState<'mysql' | 'local-workspace'>(
     'local-workspace'
@@ -711,6 +747,7 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
   const [aiSending, setAiSending] = useState(false);
   const [businessAiSending, setBusinessAiSending] = useState(false);
 
+  const authEpochRef = useRef(0);
   const personalSyncEpochRef = useRef(0);
   const businessSyncEpochRef = useRef(0);
   const businessCategoryIdsRef = useRef<Record<string, Record<string, string>>>({});
@@ -721,15 +758,9 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
   const businessAiEpochRef = useRef(0);
   const businessAiInFlightRef = useRef(false);
 
-  const [sessions, setSessions] = useState([
-    {
-      id: 'sess-current',
-      device: 'Current Browser · HTTP-Only Session Cookie',
-      location: 'Verified Session',
-      lastActive: 'Active now',
-      isCurrent: true,
-    },
-  ]);
+  const [sessions, setSessions] = useState<
+    Array<{ id: string; device: string; location: string; lastActive: string; isCurrent: boolean }>
+  >([]);
 
   // Personal Finance state — strictly isolated from Business and NEVER pre-populated with demonstration values
   const [accounts, setAccounts] = useState<FinancialAccount[]>([]);
@@ -1130,33 +1161,66 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
         }
 
         setPersonalDataSource('mysql');
+        const bootEpoch = ++authEpochRef.current;
         try {
           const meRes = await financeApiClient.request<{
             id?: string;
             email?: string;
             emailVerifiedAt?: string | null;
-            profile?: { fullName?: string } | null;
+            profile?: { fullName?: string; avatarUrl?: string | null; themePreference?: string | null } | null;
             user?: {
               id: string;
               email: string;
               emailVerifiedAt: string | null;
-              profile?: { fullName?: string } | null;
+              profile?: { fullName?: string; avatarUrl?: string | null; themePreference?: string | null } | null;
             };
             workspaces: { id: string; name: string; type: 'PERSONAL' | 'BUSINESS' }[];
           }>('/auth/me');
-          if (cancelled || !meRes.data) return;
+          if (cancelled || bootEpoch !== authEpochRef.current || !meRes.data) return;
 
           const authUser = meRes.data.user ?? meRes.data;
           const resolvedEmail = authUser.email || '';
           const resolvedName = authUser.profile?.fullName?.trim() || resolvedEmail || 'FinTrack User';
           setUser({
+            id: authUser.id ? String(authUser.id) : undefined,
             name: resolvedName,
             email: resolvedEmail,
             plan: 'Authenticated Workspace',
             initials: buildUserInitials(resolvedName),
+            avatarUrl: authUser.profile?.avatarUrl ?? null,
           });
           setEmailVerified(Boolean(authUser.emailVerifiedAt));
           setIsAuthenticated(true);
+
+          // Best-effort sync of persisted theme preference from the authenticated user's profile
+          const profPref = authUser.profile?.themePreference;
+          if (profPref === 'dark' || profPref === 'light' || profPref === 'system') {
+            setThemePreferenceState(profPref);
+          } else {
+            void financeApiClient
+              .getFullProfile()
+              .then((fullRes) => {
+                if (cancelled || bootEpoch !== authEpochRef.current || !fullRes.data) return;
+                const p = fullRes.data.profile;
+                setUser({
+                  id: fullRes.data.id,
+                  name: p.fullName?.trim() || fullRes.data.email,
+                  email: fullRes.data.email,
+                  plan: p.planTier === 'FREE' ? 'Authenticated Workspace' : `${p.planTier} Plan`,
+                  initials: buildUserInitials(p.fullName?.trim() || fullRes.data.email),
+                  avatarUrl: p.avatarUrl,
+                });
+                setEmailVerified(fullRes.data.emailVerified);
+                if (
+                  p.themePreference === 'dark' ||
+                  p.themePreference === 'light' ||
+                  p.themePreference === 'system'
+                ) {
+                  setThemePreferenceState(p.themePreference);
+                }
+              })
+              .catch(() => undefined);
+          }
 
           const personalWs = Array.isArray(meRes.data.workspaces)
             ? meRes.data.workspaces.find((w) => w.type === 'PERSONAL')
@@ -1166,7 +1230,7 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
             financeApiClient.setActiveWorkspaceId(personalWs.id);
             await loadPersonalWorkspaceFromApi(personalWs.id);
           }
-          if (cancelled) return;
+          if (cancelled || bootEpoch !== authEpochRef.current) return;
           setBusinessLoading(true);
           try {
             await loadBusinessWorkspacesFromApi();
@@ -1276,6 +1340,16 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
     [activeBusinesses, activeBusinessId, businesses]
   );
 
+  // Listen for OS color-scheme changes when themePreference === 'system'
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mql = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = (e: MediaQueryListEvent) => setSystemPrefersDark(e.matches);
+    setSystemPrefersDark(mql.matches);
+    mql.addEventListener('change', onChange);
+    return () => mql.removeEventListener('change', onChange);
+  }, []);
+
   // Sync dark class on <html>
   useEffect(() => {
     const root = document.documentElement;
@@ -1284,7 +1358,12 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
     } else {
       root.classList.remove('dark');
     }
-  }, [theme]);
+    try {
+      window.localStorage.setItem('fintrack_theme_preference', themePreference);
+    } catch {
+      // ignore storage errors
+    }
+  }, [theme, themePreference]);
 
   // Browser back/forward routing sync
   useEffect(() => {
@@ -1437,52 +1516,115 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
     [businesses, navigate, personalDataSource]
   );
 
-  const toggleTheme = useCallback(() => {
-    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
+  const setThemePreference = useCallback((pref: 'dark' | 'light' | 'system') => {
+    setThemePreferenceState(pref);
   }, []);
+
+  const toggleTheme = useCallback(() => {
+    setThemePreferenceState((prev) => {
+      const effective = prev === 'system' ? (systemPrefersDark ? 'dark' : 'light') : prev;
+      return effective === 'dark' ? 'light' : 'dark';
+    });
+  }, [systemPrefersDark]);
 
   const markEmailVerified = useCallback(() => {
     setEmailVerified(true);
     toast.success('Email address verified');
   }, []);
 
+  const applyProfileUpdate = useCallback(
+    (patch: {
+      id?: string;
+      fullName?: string;
+      email?: string;
+      avatarUrl?: string | null;
+      emailVerified?: boolean;
+      themePreference?: 'dark' | 'light' | 'system';
+    }) => {
+      setUser((prev) => {
+        const nextName = patch.fullName !== undefined ? patch.fullName.trim() || prev.email || prev.name : prev.name;
+        return {
+          ...prev,
+          ...(patch.id !== undefined ? { id: patch.id } : {}),
+          name: nextName,
+          ...(patch.email !== undefined ? { email: patch.email } : {}),
+          ...(patch.avatarUrl !== undefined ? { avatarUrl: patch.avatarUrl } : {}),
+          initials: buildUserInitials(nextName),
+        };
+      });
+      if (patch.emailVerified !== undefined) {
+        setEmailVerified(patch.emailVerified);
+      }
+      if (patch.themePreference !== undefined) {
+        setThemePreferenceState(patch.themePreference);
+      }
+    },
+    []
+  );
+
   const completeAuthenticatedSignIn = useCallback(
     async (fallbackName?: string, fallbackEmail?: string) => {
+      const signInEpoch = ++authEpochRef.current;
+      personalSyncEpochRef.current += 1;
+      businessSyncEpochRef.current += 1;
+      businessCategoryIdsRef.current = {};
+      // Clear any previous user's state immediately before hydrating the newly authenticated account
+      setAccounts([]);
+      setTransactions([]);
+      setRawBudgets([]);
+      setGoals([]);
+      setAssetsLiabilities([]);
+      setBills([]);
+      setInvoices([]);
+      setNotifications([]);
+      setSessions([]);
+      setBusinesses([]);
+      setActiveBusinessId('');
+      setPersonalSyncError(null);
+      setBusinessSyncError(null);
       setPersonalLoading(true);
       try {
         const meRes = await financeApiClient.request<{
           id?: string;
           email?: string;
           emailVerifiedAt?: string | null;
-          profile?: { fullName?: string } | null;
+          profile?: { fullName?: string; avatarUrl?: string | null; themePreference?: string | null } | null;
           user?: {
             id: string;
             email: string;
             emailVerifiedAt: string | null;
-            profile?: { fullName?: string } | null;
+            profile?: { fullName?: string; avatarUrl?: string | null; themePreference?: string | null } | null;
           };
           workspaces: { id: string; name: string; type: 'PERSONAL' | 'BUSINESS' }[];
         }>('/auth/me');
 
+        if (signInEpoch !== authEpochRef.current) return;
         if (!meRes.data) {
           throw new Error('Could not verify authenticated user session.');
         }
 
         const authUser = meRes.data.user ?? meRes.data;
-        const resolvedEmail = authUser.email || fallbackEmail?.trim() || user.email;
+        const resolvedEmail = authUser.email || fallbackEmail?.trim() || '';
         const resolvedName =
           authUser.profile?.fullName?.trim() ||
           fallbackName?.trim() ||
           resolvedEmail;
 
         setUser({
+          id: authUser.id ? String(authUser.id) : undefined,
           name: resolvedName,
           email: resolvedEmail,
           plan: 'Authenticated Workspace',
           initials: buildUserInitials(resolvedName),
+          avatarUrl: authUser.profile?.avatarUrl ?? null,
         });
         setEmailVerified(Boolean(authUser.emailVerifiedAt));
         setIsAuthenticated(true);
+
+        const pref = authUser.profile?.themePreference;
+        if (pref === 'dark' || pref === 'light' || pref === 'system') {
+          setThemePreferenceState(pref);
+        }
 
         const personalWs = Array.isArray(meRes.data.workspaces)
           ? meRes.data.workspaces.find((w) => w.type === 'PERSONAL')
@@ -1497,6 +1639,7 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
 
         await Promise.all([
           loadPersonalWorkspaceFromApi(personalWs.id).catch((personalErr) => {
+            if (signInEpoch !== authEpochRef.current) return;
             const msg =
               personalErr instanceof Error
                 ? personalErr.message
@@ -1505,6 +1648,7 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
             toast.error(msg);
           }),
           loadBusinessWorkspacesFromApi().catch((bizErr) => {
+            if (signInEpoch !== authEpochRef.current) return [];
             setBusinessSyncError(
               bizErr instanceof Error ? bizErr.message : 'Failed to synchronize business workspaces.'
             );
@@ -1512,20 +1656,24 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
           }),
         ]);
 
+        if (signInEpoch !== authEpochRef.current) return;
         // DEFAULT WORKSPACE RULE: Fresh login always opens Personal Finance Dashboard
         setActiveWorkspaceType('personal');
         toast.success('Signed in — Personal Finance workspace synchronized');
         navigate('/dashboard');
       } finally {
-        setPersonalLoading(false);
-        setAuthChecking(false);
+        if (signInEpoch === authEpochRef.current) {
+          setPersonalLoading(false);
+          setAuthChecking(false);
+        }
       }
     },
-    [loadBusinessWorkspacesFromApi, loadPersonalWorkspaceFromApi, navigate, user.email]
+    [loadBusinessWorkspacesFromApi, loadPersonalWorkspaceFromApi, navigate]
   );
 
   const signInDemo = useCallback(
     (name?: string, email?: string) => {
+      authEpochRef.current += 1;
       setIsAuthenticated(true);
       setAuthChecking(false);
       setPersonalDataSource('local-workspace');
@@ -1538,6 +1686,7 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
         name: nextName,
         email: nextEmail,
         initials: buildUserInitials(nextName),
+        avatarUrl: null,
       });
       const loaded = loadPersonalLedger(nextEmail);
       const localBiz = loadBusinessWorkspaces(nextEmail);
@@ -1559,11 +1708,17 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
   );
 
   const signOutDemo = useCallback(() => {
+    authEpochRef.current += 1;
     personalSyncEpochRef.current += 1;
     businessSyncEpochRef.current += 1;
     businessCategoryIdsRef.current = {};
     if (personalDataSource === 'mysql') {
       void financeApiClient.logout().catch(() => undefined);
+    }
+    try {
+      window.sessionStorage.removeItem('fintrack_last_workspace_pref');
+    } catch {
+      // ignore storage errors
     }
     setIsAuthenticated(false);
     setEmailVerified(false);
@@ -1580,6 +1735,7 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
     setBills([]);
     setInvoices([]);
     setNotifications([]);
+    setSessions([]);
     setPersonalCategories(DEFAULT_PERSONAL_CATEGORIES);
     setBusinesses([]);
     setActiveBusinessId('');
@@ -1598,6 +1754,42 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
     navigate('/login');
   }, [navigate, personalDataSource]);
 
+  // Automatically redirect to /login if another device revokes this session or it expires
+  useEffect(() => {
+    financeApiClient.onSessionInvalidated((reason, message) => {
+      authEpochRef.current += 1;
+      personalSyncEpochRef.current += 1;
+      businessSyncEpochRef.current += 1;
+      businessCategoryIdsRef.current = {};
+      setIsAuthenticated(false);
+      setEmailVerified(false);
+      setUser(DEFAULT_USER_PROFILE);
+      setPersonalWorkspaceId(null);
+      financeApiClient.setActiveWorkspaceId(null);
+      setAccounts([]);
+      setTransactions([]);
+      setRawBudgets([]);
+      setGoals([]);
+      setAssetsLiabilities([]);
+      setBills([]);
+      setInvoices([]);
+      setNotifications([]);
+      setSessions([]);
+      setBusinesses([]);
+      setActiveBusinessId('');
+      setActiveWorkspaceType('personal');
+      toast.error(
+        reason === 'SESSION_REVOKED'
+          ? 'This session was revoked from another device. Please sign in again.'
+          : message || 'Your session expired. Please sign in again.'
+      );
+      navigate('/login');
+    });
+    return () => {
+      financeApiClient.onSessionInvalidated(null);
+    };
+  }, [navigate]);
+
   const revokeSessionById = useCallback(
     (sessionId: string) => {
       const target = sessions.find((s) => s.id === sessionId);
@@ -1606,14 +1798,15 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
         signOutDemo();
         return;
       }
-      toast.success('Session revoked immediately');
+      if (personalDataSource !== 'mysql') {
+        toast.success('Session removed from local view');
+      }
     },
-    [sessions, signOutDemo]
+    [sessions, signOutDemo, personalDataSource]
   );
 
   const revokeOtherSessions = useCallback(() => {
     setSessions((prev) => prev.filter((s) => s.isCurrent));
-    toast.success('Signed out of all other devices');
   }, []);
 
   // Dynamically computed budgets (always synced live with active non-transfer personal expenses!)
@@ -6100,10 +6293,13 @@ export function FinanceStoreProvider({ children }: { children: React.ReactNode }
     createBusinessWorkspace,
     archiveBusinessWorkspace,
     theme,
+    themePreference,
+    setThemePreference,
     toggleTheme,
     user,
     emailVerified,
     markEmailVerified,
+    applyProfileUpdate,
     isAuthenticated,
     refreshPersonalWorkspace,
     retryPersonalSync,

@@ -427,6 +427,21 @@ function createRollbackCapablePrismaAdapter(): { prisma: PrismaClient; hooks: Ad
         }
         return { count };
       },
+      findMany: async ({ where, orderBy, take }: any = {}) => {
+        let rows = state.sessions.filter((s) => {
+          if (where?.userId !== undefined && s.userId !== where.userId) return false;
+          if (where?.revokedAt !== undefined && s.revokedAt !== where.revokedAt) return false;
+          if (where?.expiresAt?.gt && !(s.expiresAt > where.expiresAt.gt)) return false;
+          return true;
+        });
+        if (orderBy?.createdAt === 'desc') {
+          rows = rows.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+        }
+        if (typeof take === 'number') {
+          rows = rows.slice(0, take);
+        }
+        return rows.map((r) => ({ ...r }));
+      },
     },
 
     authToken: {

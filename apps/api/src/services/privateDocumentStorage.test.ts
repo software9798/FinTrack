@@ -248,6 +248,7 @@ test('Production never silently falls back to ephemeral local filesystem storage
         (err: unknown) => err instanceof DocumentSecurityError && err.code === 'INVALID_STORAGE_DRIVER'
       );
       const health = getDocumentStorageStatus();
+      assert.equal(health.driver, 'invalid');
       assert.equal(health.configured, false);
       assert.equal(health.message.includes('unknown-provider'), false);
     }

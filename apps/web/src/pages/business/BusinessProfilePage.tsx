@@ -1,9 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   Archive,
   ArrowRight,
+  Bell,
   Building2,
   Calendar,
+  Download,
   FileText,
   Globe,
   KeyRound,
@@ -23,11 +26,11 @@ import { Input } from '../../components/ui/input';
 import { Switch } from '../../components/ui/switch';
 import { useFinanceStore } from '../../hooks/useFinanceStore';
 import {
-  SystemApiError,
-  systemApiClient,
-  type InvoiceSettingsPayload,
-  type SystemWorkspaceHeaders,
-} from '../../services/systemApiClient';
+  ApiClientError,
+  financeApiClient,
+  type NotificationPreferencesPayload,
+} from '../../services/financeApiClient';
+import type { InvoiceSettingsPayload } from '../../services/systemApiClient';
 import type { BusinessCurrency, BusinessEntityType } from '../../types/business';
 import { BusinessPageHeader } from './BusinessPageHeader';
 
@@ -65,16 +68,32 @@ const DEFAULT_INVOICE_CFG: InvoiceSettingsPayload = {
     'Thank you for your business. Please remit payment before the due date referencing the invoice number.',
 };
 
+const DEFAULT_BIZ_NOTIFS: NotificationPreferencesPayload = {
+  inAppEnabled: true,
+  emailDigestEnabled: false,
+  billReminders: true,
+  invoiceDueReminders: true,
+  paymentReceivedAlerts: true,
+  overduePaymentAlerts: true,
+  budgetThresholdAlerts: true,
+  savingsGoalAlerts: false,
+  aiAnomalyAlerts: true,
+  monthlyReportAlerts: true,
+};
+
 export function BusinessProfilePage() {
   const {
     activeBusiness,
     businesses,
     archivedBusinesses,
+    personalDataSource,
     updateCompanyProfile,
     archiveBusinessWorkspace,
     setAddBusinessOpen,
     navigate,
   } = useFinanceStore();
+
+  const isDbMode = personalDataSource === 'mysql';
 
   const [name, setName] = useState(activeBusiness.name);
   const [legalName, setLegalName] = useState(activeBusiness.legalName ?? activeBusiness.name);
@@ -83,6 +102,7 @@ export function BusinessProfilePage() {
   );
   const [industry, setIndustry] = useState(activeBusiness.industry);
   const [gstin, setGstin] = useState(activeBusiness.gstin);
+  const [pan, setPan] = useState('');
   const [address, setAddress] = useState(activeBusiness.address ?? '');
   const [city, setCity] = useState(activeBusiness.city ?? '');
   const [country, setCountry] = useState(activeBusiness.country ?? 'India');
@@ -94,19 +114,20 @@ export function BusinessProfilePage() {
     activeBusiness.fiscalYearStartMonth ?? 4
   );
 
-  // Invoice Settings (backend persisted per company workspace)
+  const [memberRole, setMemberRole] = useState<'OWNER' | 'ADMIN' | 'ACCOUNTANT' | 'EMPLOYEE'>('OWNER');
+  const [canEdit, setCanEdit] = useState(true);
+  const [loadingSettings, setLoadingSettings] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
+
+  // Invoice & notification settings (backend persisted per company workspace)
   const [invoiceSettings, setInvoiceSettings] = useState<InvoiceSettingsPayload>(DEFAULT_INVOICE_CFG);
+  const [notifPrefs, setNotifPrefs] = useState<NotificationPreferencesPayload>(DEFAULT_BIZ_NOTIFS);
   const [savingProfile, setSavingProfile] = useState(false);
   const [savingInvoiceCfg, setSavingInvoiceCfg] = useState(false);
+  const [savingNotifs, setSavingNotifs] = useState(false);
   const [archiveConfirmOpen, setArchiveConfirmOpen] = useState(false);
-
-  const wsHeaders: SystemWorkspaceHeaders = {
-    scope: 'business',
-    workspaceKey: `business:${activeBusiness.id}`,
-    workspaceName: activeBusiness.name,
-    currency: activeBusiness.currency ?? 'INR',
-    actorRole: 'OWNER',
-  };
+  const [reloadTick, setReloadTick] = useState(0);
 
   useEffect(() => {
     setName(activeBusiness.name);
@@ -114,6 +135,7 @@ export function BusinessProfilePage() {
     setBusinessType(activeBusiness.businessType ?? 'Private Limited');
     setIndustry(activeBusiness.industry);
     setGstin(activeBusiness.gstin);
+    setPan('');
     setAddress(activeBusiness.address ?? '');
     setCity(activeBusiness.city ?? '');
     setCountry(activeBusiness.country ?? 'India');
@@ -123,33 +145,73 @@ export function BusinessProfilePage() {
     setCurrency(activeBusiness.currency ?? 'INR');
     setFiscalYearStartMonth(activeBusiness.fiscalYearStartMonth ?? 4);
     setArchiveConfirmOpen(false);
+    setLoadError(null);
+
+    if (!isDbMode || !activeBusiness.id) {
+      setCanEdit(true);
+      setMemberRole('OWNER');
+      setInvoiceSettings(DEFAULT_INVOICE_CFG);
+      setNotifPrefs(DEFAULT_BIZ_NOTIFS);
+      return;
+    }
 
     let cancelled = false;
-    systemApiClient
-      .getBusinessSettings({
-        scope: 'business',
-        workspaceKey: `business:${activeBusiness.id}`,
-        workspaceName: activeBusiness.name,
-        currency: activeBusiness.currency ?? 'INR',
-        actorRole: 'OWNER',
-      })
-      .then(({ settings }) => {
-        if (cancelled) return;
-        if (settings.invoiceSettings) {
-          setInvoiceSettings(settings.invoiceSettings);
+    setLoadingSettings(true);
+    financeApiClient
+      .getBusinessSettings(activeBusiness.id)
+      .then((res) => {
+        if (cancelled || !res.data) return;
+        const d = res.data;
+        setMemberRole(d.role);
+        setCanEdit(Boolean(d.canEdit));
+        setName(d.business.displayName || activeBusiness.name);
+        setLegalName(d.business.legalName || d.business.displayName || activeBusiness.name);
+        if (d.business.businessType) {
+          setBusinessType(d.business.businessType as BusinessEntityType);
+        }
+        setIndustry(d.business.industry || '');
+        setGstin(d.business.taxId || '');
+        setPan(d.business.panNumber || '');
+        setAddress(d.business.addressLine1 || '');
+        setCity(d.business.city || '');
+        setCountry(d.business.country || 'India');
+        setContactEmail(d.business.contactEmail || '');
+        setContactPhone(d.business.contactPhone || '');
+        setWebsite(d.business.website || '');
+        if (d.business.baseCurrency) {
+          setCurrency(d.business.baseCurrency as BusinessCurrency);
+        }
+        if (d.business.fiscalYearStartMonth) {
+          setFiscalYearStartMonth(d.business.fiscalYearStartMonth);
+        }
+        if (d.invoiceSettings) {
+          setInvoiceSettings(d.invoiceSettings);
+        }
+        if (d.notificationPreferences) {
+          setNotifPrefs({ ...DEFAULT_BIZ_NOTIFS, ...d.notificationPreferences });
         }
       })
-      .catch(() => {
-        if (!cancelled) setInvoiceSettings(DEFAULT_INVOICE_CFG);
+      .catch((err) => {
+        if (cancelled) return;
+        setLoadError(
+          err instanceof Error ? err.message : 'Unable to load settings for this business workspace.'
+        );
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingSettings(false);
       });
 
     return () => {
       cancelled = true;
     };
-  }, [activeBusiness]);
+  }, [activeBusiness.id, activeBusiness.name, activeBusiness.legalName, activeBusiness.businessType, activeBusiness.industry, activeBusiness.gstin, activeBusiness.address, activeBusiness.city, activeBusiness.country, activeBusiness.contactEmail, activeBusiness.contactPhone, activeBusiness.website, activeBusiness.currency, activeBusiness.fiscalYearStartMonth, isDbMode, reloadTick]);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canEdit) {
+      toast.error('Only business owners and admins can edit company settings.');
+      return;
+    }
     if (name.trim().length < 2) {
       toast.error('Business name must be at least 2 characters.');
       return;
@@ -158,27 +220,31 @@ export function BusinessProfilePage() {
       toast.error('Website URL must start with https:// or http://');
       return;
     }
-
-    const fyLabel =
-      MONTHS.find((m) => m.value === fiscalYearStartMonth)?.label ?? 'Apr - Mar';
+    if (pan.trim() && !/^[A-Z]{5}[0-9]{4}[A-Z]$/i.test(pan.trim())) {
+      toast.error('PAN must follow the 10-character format (e.g., ABCDE1234F).');
+      return;
+    }
 
     setSavingProfile(true);
     try {
-      await systemApiClient.updateBusinessSettings(wsHeaders, {
-        companyName: name.trim(),
-        legalName: legalName.trim() || name.trim(),
-        businessType,
-        industry: industry.trim() || 'General',
-        gstin: gstin.trim().toUpperCase(),
-        address: address.trim(),
-        city: city.trim(),
-        country: country.trim() || 'India',
-        contactEmail: contactEmail.trim(),
-        contactPhone: contactPhone.trim(),
-        website: website.trim(),
-        defaultCurrency: currency,
-        financialYear: fyLabel,
-      });
+      if (isDbMode) {
+        await financeApiClient.updateBusinessSettings(activeBusiness.id, {
+          companyName: name.trim(),
+          legalName: legalName.trim() || name.trim(),
+          businessType,
+          industry: industry.trim() || 'General',
+          gstin: gstin.trim().toUpperCase(),
+          pan: pan.trim().toUpperCase(),
+          address: address.trim(),
+          city: city.trim(),
+          country: country.trim() || 'India',
+          contactEmail: contactEmail.trim(),
+          contactPhone: contactPhone.trim(),
+          website: website.trim(),
+          defaultCurrency: currency,
+          fiscalYearStartMonth,
+        });
+      }
 
       await updateCompanyProfile({
         name: name.trim(),
@@ -196,11 +262,13 @@ export function BusinessProfilePage() {
         fiscalYearStartMonth,
       });
     } catch (err) {
-      if (err instanceof SystemApiError) {
-        toast.error(err.message);
-      } else {
-        toast.error('Failed to save business settings.');
-      }
+      toast.error(
+        err instanceof ApiClientError
+          ? err.message
+          : err instanceof Error
+            ? err.message
+            : 'Failed to save business settings.'
+      );
     } finally {
       setSavingProfile(false);
     }
@@ -208,13 +276,18 @@ export function BusinessProfilePage() {
 
   const handleSaveInvoiceSettings = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canEdit) return;
     if (!invoiceSettings.prefix.trim()) {
       toast.error('Invoice prefix is required.');
       return;
     }
+    if (!isDbMode) {
+      toast.info('Connect a database to persist invoice configuration.');
+      return;
+    }
     setSavingInvoiceCfg(true);
     try {
-      const { settings } = await systemApiClient.updateBusinessSettings(wsHeaders, {
+      const res = await financeApiClient.updateBusinessSettings(activeBusiness.id, {
         invoiceSettings: {
           prefix: invoiceSettings.prefix.trim().toUpperCase(),
           nextInvoiceNumber: Math.max(1, Math.round(invoiceSettings.nextInvoiceNumber)),
@@ -225,12 +298,62 @@ export function BusinessProfilePage() {
           footerNotes: invoiceSettings.footerNotes.trim(),
         },
       });
-      setInvoiceSettings(settings.invoiceSettings);
+      if (res.data?.invoiceSettings) {
+        setInvoiceSettings(res.data.invoiceSettings);
+      }
       toast.success(`Invoice settings saved for ${activeBusiness.name}.`);
     } catch (err) {
-      toast.error(err instanceof SystemApiError ? err.message : 'Unable to save invoice settings.');
+      toast.error(err instanceof ApiClientError ? err.message : 'Unable to save invoice settings.');
     } finally {
       setSavingInvoiceCfg(false);
+    }
+  };
+
+  const handleSaveBusinessNotifs = async () => {
+    if (!isDbMode) {
+      toast.info('Connect a database to persist business notification preferences.');
+      return;
+    }
+    setSavingNotifs(true);
+    try {
+      const res = await financeApiClient.updateNotificationPreferences(
+        notifPrefs,
+        activeBusiness.id
+      );
+      if (res.data?.preferences) {
+        setNotifPrefs({ ...DEFAULT_BIZ_NOTIFS, ...res.data.preferences });
+      }
+      toast.success(`Notification preferences saved for ${activeBusiness.name}.`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Unable to save notification preferences.');
+    } finally {
+      setSavingNotifs(false);
+    }
+  };
+
+  const handleExportCompanyData = async () => {
+    if (!isDbMode) {
+      toast.info('Company data export requires an authenticated database session.');
+      return;
+    }
+    setExporting(true);
+    try {
+      const res = await financeApiClient.exportBusinessData(activeBusiness.id);
+      if (!res.data) throw new Error('Export payload was empty.');
+      const slug = activeBusiness.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40) || 'business';
+      const dateStr = new Date().toISOString().slice(0, 10);
+      const blob = new Blob([JSON.stringify(res.data, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `fintrack-${slug}-export-${dateStr}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      toast.success(`Exported data for ${activeBusiness.name}.`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Unable to export company data.');
+    } finally {
+      setExporting(false);
     }
   };
 
@@ -249,6 +372,28 @@ export function BusinessProfilePage() {
           </Button>
         }
       />
+
+      {loadError && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-rose-500/30 bg-rose-500/10 p-4 text-xs text-rose-700 dark:text-rose-200">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span>{loadError}</span>
+          </div>
+          <Button type="button" size="sm" variant="outline" onClick={() => setReloadTick((v) => v + 1)}>
+            Retry
+          </Button>
+        </div>
+      )}
+
+      {isDbMode && !canEdit && (
+        <div className="flex items-center gap-2.5 rounded-2xl border border-amber-500/30 bg-amber-500/10 p-3.5 text-xs text-amber-800 dark:text-amber-200">
+          <ShieldCheck className="h-4 w-4 shrink-0" />
+          <span>
+            You are viewing <strong>{activeBusiness.name}</strong> with role{' '}
+            <strong>{memberRole}</strong>. Only business owners and admins can modify company or invoice settings.
+          </span>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
         <div className="space-y-5 lg:col-span-8">
@@ -339,10 +484,29 @@ export function BusinessProfilePage() {
                   </label>
                   <Input
                     id="bp-gstin"
+                    disabled={!canEdit || loadingSettings}
                     value={gstin}
                     onChange={(e) => setGstin(e.target.value)}
                     placeholder="e.g., 29AABCA4512R1Z8"
-                    className="font-mono uppercase"
+                    className="font-mono uppercase placeholder:normal-case"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="bp-pan"
+                    className="text-xs font-medium text-slate-600 dark:text-slate-300"
+                  >
+                    Company PAN (Optional)
+                  </label>
+                  <Input
+                    id="bp-pan"
+                    disabled={!canEdit || loadingSettings}
+                    value={pan}
+                    onChange={(e) => setPan(e.target.value.toUpperCase())}
+                    placeholder="e.g., ABCDE1234F"
+                    maxLength={10}
+                    className="font-mono uppercase placeholder:normal-case"
                   />
                 </div>
 
@@ -494,7 +658,7 @@ export function BusinessProfilePage() {
               </div>
 
               <div className="flex justify-end pt-2">
-                <Button type="submit" disabled={savingProfile}>
+                <Button type="submit" disabled={!canEdit || loadingSettings || savingProfile}>
                   <Building2 className="h-4 w-4" />
                   {savingProfile ? 'Saving Profile...' : 'Save Business Profile'}
                 </Button>
@@ -672,12 +836,61 @@ export function BusinessProfilePage() {
               </div>
 
               <div className="flex justify-end">
-                <Button type="submit" disabled={savingInvoiceCfg}>
+                <Button type="submit" disabled={!canEdit || loadingSettings || savingInvoiceCfg}>
                   <FileText className="h-4 w-4" />
                   {savingInvoiceCfg ? 'Saving Invoice Settings...' : 'Save Invoice Settings'}
                 </Button>
               </div>
             </form>
+          </Card>
+
+          {/* Business Notification Preferences */}
+          <Card className="p-5 space-y-4">
+            <div>
+              <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-white">
+                <Bell className="h-4 w-4 text-violet-500" />
+                Business Notification Preferences
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Alerts scoped specifically to {activeBusiness.name}.
+              </p>
+            </div>
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              {(
+                [
+                  { key: 'invoiceDueReminders', label: 'Invoice Due Reminders' },
+                  { key: 'paymentReceivedAlerts', label: 'Payment Received Alerts' },
+                  { key: 'overduePaymentAlerts', label: 'Overdue Payment Alerts' },
+                  { key: 'billReminders', label: 'Vendor Bill Reminders' },
+                  { key: 'budgetThresholdAlerts', label: 'Budget Threshold Alerts' },
+                  { key: 'monthlyReportAlerts', label: 'Monthly Report Prompts' },
+                ] as const
+              ).map((item) => (
+                <div
+                  key={item.key}
+                  className="flex items-center justify-between rounded-xl border border-slate-200/80 px-3.5 py-2.5 dark:border-violet-400/15"
+                >
+                  <span className="text-xs font-medium text-slate-800 dark:text-slate-200">
+                    {item.label}
+                  </span>
+                  <Switch
+                    checked={notifPrefs[item.key]}
+                    disabled={!isDbMode}
+                    onCheckedChange={(v) => setNotifPrefs((prev) => ({ ...prev, [item.key]: v }))}
+                  />
+                </div>
+              ))}
+            </div>
+            <div className="flex justify-end">
+              <Button
+                type="button"
+                size="sm"
+                disabled={!isDbMode || savingNotifs}
+                onClick={() => void handleSaveBusinessNotifs()}
+              >
+                {savingNotifs ? 'Saving...' : 'Save Notification Preferences'}
+              </Button>
+            </div>
           </Card>
         </div>
 
@@ -792,11 +1005,21 @@ export function BusinessProfilePage() {
               Archiving <strong>{activeBusiness.name}</strong> revokes pending invitations, hides
               the company from active switching, and returns you safely to Personal Finance.
             </p>
-            <div className="mt-4">
+            <div className="mt-4 space-y-2.5">
               <Button
                 type="button"
                 variant="outline"
-                disabled={businesses.length <= 1}
+                disabled={!isDbMode || !canEdit || exporting}
+                onClick={() => void handleExportCompanyData()}
+                className="w-full"
+              >
+                <Download className="h-4 w-4" />
+                {exporting ? 'Exporting Company Data...' : 'Export Company Data (JSON)'}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={!canEdit || businesses.length <= 1}
                 onClick={() => setArchiveConfirmOpen(true)}
                 className="w-full border-rose-500/40 text-rose-600 hover:bg-rose-500/10 dark:text-rose-300"
               >

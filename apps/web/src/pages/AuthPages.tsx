@@ -20,10 +20,17 @@ export function LoginPage() {
     personalDataSource,
     authChecking,
   } = useFinanceStore();
-  const [email, setEmail] = useState('saurabh.kumar@fintrack.demo');
-  const [password, setPassword] = useState('FinTrack2026!');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
+
+  // Two-factor challenge state (issued only after valid password verification)
+  const [challengeToken, setChallengeToken] = useState<string | null>(null);
+  const [challengeEmail, setChallengeEmail] = useState('');
+  const [useRecoveryCode, setUseRecoveryCode] = useState(false);
+  const [totpCode, setTotpCode] = useState('');
+  const [recoveryCode, setRecoveryCode] = useState('');
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -38,7 +45,8 @@ export function LoginPage() {
     }
     setErrors({});
     if (!authChecking && personalDataSource === 'local-workspace') {
-      signInDemo('Saurabh Kumar', parsed.data.email);
+      const displayName = parsed.data.email.split('@')[0] || 'Preview User';
+      signInDemo(displayName, parsed.data.email);
       return;
     }
     setSubmitting(true);
@@ -47,11 +55,21 @@ export function LoginPage() {
         email: parsed.data.email,
         password: parsed.data.password,
       });
-      const fullName = res.data?.user.profile?.fullName || parsed.data.email;
-      await completeAuthenticatedSignIn(fullName, res.data?.user.email || parsed.data.email);
+      if (res.data && 'requiresTwoFactor' in res.data && res.data.requiresTwoFactor) {
+        setChallengeToken(res.data.challengeToken);
+        setChallengeEmail(res.data.user.email || parsed.data.email);
+        setTotpCode('');
+        setRecoveryCode('');
+        setUseRecoveryCode(false);
+        return;
+      }
+      const successData = res.data && !('requiresTwoFactor' in res.data) ? res.data : null;
+      const fullName = successData?.user.profile?.fullName || parsed.data.email;
+      await completeAuthenticatedSignIn(fullName, successData?.user.email || parsed.data.email);
     } catch (err) {
       if (err instanceof ApiClientError && err.code === 'DATABASE_NOT_CONFIGURED') {
-        signInDemo('Saurabh Kumar', parsed.data.email);
+        const displayName = parsed.data.email.split('@')[0] || 'Preview User';
+        signInDemo(displayName, parsed.data.email);
       } else if (err instanceof ApiClientError) {
         setErrors({ form: err.message });
       } else {
@@ -66,6 +84,137 @@ export function LoginPage() {
       setSubmitting(false);
     }
   };
+
+  const handleVerifyTwoFactor = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!challengeToken) return;
+    if (!useRecoveryCode && !/^\d{6}$/.test(totpCode.trim())) {
+      setErrors({ code: 'Enter the 6-digit code from your authenticator app.' });
+      return;
+    }
+    if (useRecoveryCode && recoveryCode.trim().length < 6) {
+      setErrors({ code: 'Enter a valid single-use recovery code.' });
+      return;
+    }
+    setErrors({});
+    setSubmitting(true);
+    try {
+      const res = await financeApiClient.verifyTwoFactorLogin({
+        challengeToken,
+        ...(useRecoveryCode
+          ? { recoveryCode: recoveryCode.trim().toUpperCase() }
+          : { code: totpCode.trim() }),
+      });
+      const fullName = res.data?.user.profile?.fullName || challengeEmail || email;
+      await completeAuthenticatedSignIn(fullName, res.data?.user.email || challengeEmail || email);
+    } catch (err) {
+      setErrors({
+        form:
+          err instanceof Error ? err.message : 'Unable to verify two-factor authentication code.',
+      });
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  if (challengeToken) {
+    return (
+      <div className="fintrack-canvas flex min-h-screen items-center justify-center p-4">
+        <Card variant="hero" className="w-full max-w-md p-7">
+          <div className="mb-5 flex justify-center">
+            <FinTrackLogo />
+          </div>
+          <div className="mx-auto mb-3 flex h-11 w-11 items-center justify-center rounded-2xl bg-violet-500/15 text-violet-600 dark:text-cyan-300">
+            <ShieldCheck className="h-5 w-5" />
+          </div>
+          <h1 className="text-center text-xl font-bold text-slate-900 dark:text-white">
+            Two-Factor Verification
+          </h1>
+          <p className="mt-1 text-center text-xs text-slate-500 dark:text-slate-400">
+            {useRecoveryCode
+              ? `Enter a single-use recovery code for ${challengeEmail}`
+              : `Enter the 6-digit code from your authenticator app for ${challengeEmail}`}
+          </p>
+
+          {errors.form && (
+            <div className="mt-4 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-600 dark:text-rose-300">
+              {errors.form}
+            </div>
+          )}
+
+          <form onSubmit={handleVerifyTwoFactor} className="mt-6 space-y-4" noValidate>
+            {!useRecoveryCode ? (
+              <div>
+                <label
+                  htmlFor="login-2fa-code"
+                  className="mb-1.5 block text-xs font-medium text-slate-700 dark:text-slate-300"
+                >
+                  Authenticator Code
+                </label>
+                <Input
+                  id="login-2fa-code"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  placeholder="000000"
+                  maxLength={6}
+                  className="text-center font-mono text-lg tracking-[0.35em]"
+                  value={totpCode}
+                  onChange={(e) => setTotpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                />
+                {errors.code && <p className="mt-1 text-xs text-rose-500">{errors.code}</p>}
+              </div>
+            ) : (
+              <div>
+                <label
+                  htmlFor="login-2fa-recovery"
+                  className="mb-1.5 block text-xs font-medium text-slate-700 dark:text-slate-300"
+                >
+                  Recovery Code
+                </label>
+                <Input
+                  id="login-2fa-recovery"
+                  placeholder="XXXX-XXXX"
+                  className="font-mono uppercase"
+                  value={recoveryCode}
+                  onChange={(e) => setRecoveryCode(e.target.value.toUpperCase())}
+                />
+                {errors.code && <p className="mt-1 text-xs text-rose-500">{errors.code}</p>}
+              </div>
+            )}
+
+            <Button type="submit" className="w-full" disabled={submitting}>
+              {submitting ? 'Verifying...' : 'Verify & Sign In'}
+              <ArrowRight className="h-4 w-4" />
+            </Button>
+          </form>
+
+          <div className="mt-5 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+            <button
+              type="button"
+              onClick={() => {
+                setChallengeToken(null);
+                setErrors({});
+              }}
+              className="inline-flex items-center gap-1 font-medium text-slate-600 hover:underline dark:text-slate-300 cursor-pointer"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              Back to sign in
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setUseRecoveryCode((v) => !v);
+                setErrors({});
+              }}
+              className="font-semibold text-violet-600 hover:underline dark:text-violet-300 cursor-pointer"
+            >
+              {useRecoveryCode ? 'Use authenticator code' : 'Use a recovery code'}
+            </button>
+          </div>
+        </Card>
+      </div>
+    );
+  }
 
   return (
     <div className="fintrack-canvas flex min-h-screen items-center justify-center p-4">
@@ -95,6 +244,7 @@ export function LoginPage() {
               id="login-email"
               type="email"
               autoComplete="email"
+              placeholder="name@example.com"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
             />
@@ -118,6 +268,7 @@ export function LoginPage() {
               id="login-password"
               type="password"
               autoComplete="current-password"
+              placeholder="Enter your password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
             />
@@ -245,7 +396,7 @@ export function RegisterPage() {
             </label>
             <Input
               id="reg-name"
-              placeholder="Saurabh Kumar"
+              placeholder="Enter your full name"
               value={fullName}
               onChange={(e) => setFullName(e.target.value)}
             />

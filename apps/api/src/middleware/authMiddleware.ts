@@ -17,6 +17,10 @@ import {
   parseCookies,
   SESSION_COOKIE_NAME,
 } from '../utils/security';
+import {
+  computeIdleExpiry,
+  isBackgroundPollingRequest,
+} from '../services/totpCryptoService';
 
 /**
  * Extracts raw session token from the HTTP-only session cookie first, falling back to
@@ -64,23 +68,86 @@ export async function requireAuth(
       },
     });
 
-    if (
-      !session ||
-      session.revokedAt !== null ||
-      session.expiresAt.getTime() <= Date.now() ||
-      !session.user.isActive
-    ) {
-      throw new UnauthorizedError('Session is invalid, revoked, or expired.');
+    if (!session) {
+      throw new UnauthorizedError('Session is invalid or not found.', 'UNAUTHORIZED');
     }
 
-    // Best-effort touch of lastActiveAt without failing request if concurrent update occurs
-    if (Date.now() - session.lastActiveAt.getTime() > 60_000) {
+    if (session.revokedAt !== null) {
+      throw new UnauthorizedError(
+        'This session has been revoked. Please sign in again.',
+        'SESSION_REVOKED'
+      );
+    }
+
+    const nowMs = Date.now();
+    const idleExpired =
+      session.idleExpiresAt instanceof Date && session.idleExpiresAt.getTime() <= nowMs;
+    const absoluteExpired = session.expiresAt.getTime() <= nowMs;
+
+    if (absoluteExpired || idleExpired) {
+      const now = new Date(nowMs);
+      const reason = idleExpired && !absoluteExpired ? 'IDLE_TIMEOUT' : 'EXPIRED';
+      // Best-effort mark expired session as revoked once and record SESSION_EXPIRED audit event
       await prisma.userSession
-        .update({
-          where: { id: session.id },
-          data: { lastActiveAt: new Date() },
+        .updateMany({
+          where: { id: session.id, revokedAt: null },
+          data: { revokedAt: now, revocationReason: reason },
         })
         .catch(() => undefined);
+
+      await prisma.auditLog
+        .create({
+          data: {
+            workspaceId: null,
+            userId: session.userId,
+            action: 'SESSION_EXPIRED',
+            entityType: 'UserSession',
+            entityId: session.id.toString(),
+            ipAddress: session.ipAddress,
+            userAgent: session.userAgent,
+            afterJson: {
+              sessionId: session.id.toString(),
+              reason,
+              expiredAt: (idleExpired ? session.idleExpiresAt! : session.expiresAt).toISOString(),
+            },
+          },
+        })
+        .catch(() => undefined);
+
+      throw new UnauthorizedError(
+        idleExpired && !absoluteExpired
+          ? 'Your session timed out due to inactivity. Please sign in again.'
+          : 'Your session has expired. Please sign in again.',
+        'SESSION_EXPIRED'
+      );
+    }
+
+    if (!session.user.isActive) {
+      throw new UnauthorizedError('This account is currently inactive.', 'ACCOUNT_INACTIVE');
+    }
+
+    // Background polling must NEVER indefinitely extend an idle session.
+    const isBackground = isBackgroundPollingRequest(req);
+    if (!isBackground) {
+      const lastTouchMs = (session.lastUserActivityAt ?? session.lastActiveAt).getTime();
+      if (nowMs - lastTouchMs > 60_000) {
+        const timeoutMinutes = session.user.profile?.idleTimeoutMinutes ?? 60;
+        const nextIdleExpiry = computeIdleExpiry({
+          nowMs,
+          idleTimeoutMinutes: timeoutMinutes,
+          absoluteExpiresAt: session.expiresAt,
+        });
+        await prisma.userSession
+          .update({
+            where: { id: session.id },
+            data: {
+              lastActiveAt: new Date(nowMs),
+              lastUserActivityAt: new Date(nowMs),
+              idleExpiresAt: nextIdleExpiry,
+            },
+          })
+          .catch(() => undefined);
+      }
     }
 
     req.authUser = {

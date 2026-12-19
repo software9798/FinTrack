@@ -86,16 +86,111 @@ export const changePasswordSchema = z
   });
 
 export const updateProfileSchema = z.object({
-  fullName: z.string().trim().min(2).max(120).optional(),
-  phone: z.string().trim().max(32).optional(),
+  fullName: z.string().trim().min(2, 'Full name must be at least 2 characters.').max(120).optional(),
+  phone: z
+    .string()
+    .trim()
+    .max(32, 'Phone number is too long.')
+    .refine(
+      (v) => v === '' || /^[+()\d\s-]{6,32}$/.test(v),
+      'Phone number may only contain digits, spaces, +, -, and parentheses.'
+    )
+    .optional(),
   timezone: z.string().trim().min(2).max(64).optional(),
   preferredCurrency: currencyCodeSchema.optional(),
+  language: z.enum(['en-IN', 'en-US', 'en-GB', 'hi-IN']).optional(),
+  dateFormat: z.enum(['DD/MM/YYYY', 'MM/DD/YYYY', 'YYYY-MM-DD']).optional(),
+  numberFormat: z.enum(['en-IN', 'en-US', 'de-DE']).optional(),
+  firstDayOfWeek: z.number().int().min(0).max(6).optional(),
+  fiscalYearStartMonth: z.number().int().min(1).max(12).optional(),
+  themePreference: z.enum(['dark', 'light', 'system']).optional(),
+  idleTimeoutMinutes: z
+    .number()
+    .int()
+    .refine((v) => [15, 30, 60, 120].includes(v), 'Idle timeout must be 15, 30, 60, or 120 minutes.')
+    .optional(),
+  loginAlertsEnabled: z.boolean().optional(),
+  aiContextEnabled: z.boolean().optional(),
+  notificationPrivacyMode: z.boolean().optional(),
   avatarUrl: z
     .string()
     .trim()
     .refine(isSafeStorageUrl, 'Avatar URL must use http/https or /uploads/.')
+    .nullable()
     .optional(),
 });
+
+export const twoFactorSetupStartSchema = z
+  .object({
+    currentPassword: z.string().min(1, 'Current password is required.').max(128),
+  })
+  .strict();
+
+export const twoFactorCodeSchema = z
+  .object({
+    code: z
+      .string()
+      .trim()
+      .regex(/^\d{6}$/, 'Enter the 6-digit code from your authenticator app.'),
+  })
+  .strict();
+
+export const twoFactorVerifyLoginSchema = z
+  .object({
+    challengeToken: z.string().trim().min(16).max(512),
+    code: z
+      .string()
+      .trim()
+      .regex(/^\d{6}$/, 'Enter a valid 6-digit authenticator code.')
+      .optional(),
+    recoveryCode: z.string().trim().min(6).max(24).optional(),
+  })
+  .strict()
+  .refine((d) => Boolean(d.code || d.recoveryCode), {
+    message: 'Enter a 6-digit authenticator code or a one-time recovery code.',
+  });
+
+export const twoFactorDisableSchema = z
+  .object({
+    currentPassword: z.string().min(1, 'Current password is required.').max(128),
+    code: z
+      .string()
+      .trim()
+      .regex(/^\d{6}$/, 'Enter a valid 6-digit authenticator code.')
+      .optional(),
+    recoveryCode: z.string().trim().min(6).max(24).optional(),
+  })
+  .strict()
+  .refine((d) => Boolean(d.code || d.recoveryCode), {
+    message: 'Provide a current 6-digit authenticator code or recovery code to disable 2FA.',
+  });
+
+export const requestEmailChangeSchema = z
+  .object({
+    newEmail: z.string().trim().email('Enter a valid email address.').max(191),
+    currentPassword: z.string().min(1, 'Current password is required.').max(128),
+  })
+  .strict();
+
+export const accountDeletionSchema = z
+  .object({
+    currentPassword: z.string().min(1, 'Current password is required.').max(128),
+    confirmation: z
+      .string()
+      .trim()
+      .refine((v) => v === 'DELETE', 'Type DELETE exactly to confirm account deletion.'),
+  })
+  .strict();
+
+export const renameSessionSchema = z
+  .object({
+    deviceName: z
+      .string()
+      .trim()
+      .max(120, 'Device nickname cannot exceed 120 characters.')
+      .nullable(),
+  })
+  .strict();
 
 // ============================================================================
 // 2. WORKSPACES, BUSINESSES, MEMBERS & INVITATIONS
@@ -962,10 +1057,17 @@ export const listDocumentsQuerySchema = z.object({
 // ============================================================================
 
 export const AUDIT_ACTION_VALUES = [
+  'LOGIN_SUCCESS',
+  'LOGIN_FAILED',
+  'LOGOUT',
   'AUTH_LOGIN_SUCCESS',
   'AUTH_LOGIN_FAILED',
   'AUTH_PASSWORD_CHANGED',
+  'PASSWORD_CHANGED',
   'SESSION_REVOKED',
+  'ALL_OTHER_SESSIONS_REVOKED',
+  'DEVICE_RENAMED',
+  'SESSION_EXPIRED',
   'WORKSPACE_CREATED',
   'MEMBER_INVITED',
   'MEMBER_ROLE_CHANGED',
@@ -1148,7 +1250,9 @@ export const businessSettingsUpdateSchema = z
     country: z.string().trim().max(80).optional(),
     defaultCurrency: z.enum(['INR', 'USD', 'EUR', 'GBP']).optional(),
     financialYear: z.string().trim().min(3).max(32).optional(),
+    fiscalYearStartMonth: z.number().int().min(1).max(12).optional(),
     invoiceSettings: invoiceSettingsSchema.optional(),
+    notificationPreferences: notificationPreferencesSchema.optional(),
   })
   .strict();
 

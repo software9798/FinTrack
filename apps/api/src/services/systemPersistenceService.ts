@@ -42,14 +42,26 @@ export interface StoredAuditLogEntry {
 
 export interface StoredSessionRecord {
   id: string;
+  deviceName?: string | null;
   deviceLabel: string;
+  deviceType?: 'desktop' | 'mobile' | 'tablet' | 'unknown';
+  deviceVendor?: string | null;
+  deviceModel?: string | null;
+  osName?: string | null;
+  osVersion?: string | null;
   browser: string;
+  browserName?: string | null;
+  browserVersion?: string | null;
   location: string;
+  approxLocation?: string | null;
   ipAddress: string;
   isCurrent: boolean;
   lastActiveAt: string;
+  lastActiveLabel?: string;
+  expiresAt?: string;
   createdAt: string;
   revokedAt: string | null;
+  revocationReason?: string | null;
 }
 
 export interface StoredSupportTicket {
@@ -124,15 +136,15 @@ async function readJsonFile<T>(filePath: string): Promise<T | null> {
 
 function defaultPersonalSettings(): PersonalSettingsRecord {
   return {
-    fullName: 'Saurabh Kumar',
-    email: 'saurabh.kumar@fintrack.demo',
-    emailVerified: true,
-    phone: '+91 98765 43210',
+    fullName: '',
+    email: '',
+    emailVerified: false,
+    phone: '',
     defaultCurrency: 'INR',
     timezone: 'Asia/Kolkata',
     theme: 'dark',
     security: {
-      twoFactorEnabled: true,
+      twoFactorEnabled: false,
       loginAlertsEnabled: true,
       sessionTimeoutMinutes: 60,
       revokeOnPasswordChange: true,
@@ -143,117 +155,71 @@ function defaultPersonalSettings(): PersonalSettingsRecord {
 }
 
 function defaultSessions(): StoredSessionRecord[] {
-  const now = Date.now();
-  return [
-    {
-      id: 'sess-current-web',
-      deviceLabel: 'Current Browser Session (HTTPS)',
-      browser: 'Chromium Desktop',
-      location: 'Bengaluru, IN',
-      ipAddress: '127.0.0.1',
-      isCurrent: true,
-      lastActiveAt: new Date(now).toISOString(),
-      createdAt: new Date(now - 2 * 60 * 60 * 1000).toISOString(),
-      revokedAt: null,
-    },
-    {
-      id: 'sess-mobile-ios',
-      deviceLabel: 'iPhone 15 Pro · Mobile Web',
-      browser: 'Safari Mobile',
-      location: 'Bengaluru, IN',
-      ipAddress: '103.21.58.14',
-      isCurrent: false,
-      lastActiveAt: new Date(now - 45 * 60 * 1000).toISOString(),
-      createdAt: new Date(now - 26 * 60 * 60 * 1000).toISOString(),
-      revokedAt: null,
-    },
-    {
-      id: 'sess-workstation',
-      deviceLabel: 'MacBook Pro · Office Desk',
-      browser: 'Chrome Desktop',
-      location: 'Mumbai, IN',
-      ipAddress: '49.36.120.88',
-      isCurrent: false,
-      lastActiveAt: new Date(now - 14 * 60 * 60 * 1000).toISOString(),
-      createdAt: new Date(now - 5 * 24 * 60 * 60 * 1000).toISOString(),
-      revokedAt: null,
-    },
-  ];
+  // Never fabricate placeholder devices, locations, or IP addresses.
+  return [];
 }
 
 function seedBaselineAuditLogs(
-  workspaceScope: WorkspaceScope,
-  workspaceKey: string,
-  workspaceName: string
+  _workspaceScope: WorkspaceScope,
+  _workspaceKey: string,
+  _workspaceName: string
 ): StoredAuditLogEntry[] {
-  const now = Date.now();
-  if (workspaceScope === 'personal') {
-    return [
-      {
-        id: `aud-${crypto.randomBytes(6).toString('hex')}`,
-        workspaceScope: 'personal',
-        workspaceKey,
-        workspaceName,
-        actorName: 'Saurabh Kumar',
-        actorEmail: 'saurabh.kumar@fintrack.demo',
-        actorRole: 'OWNER',
-        action: 'AUTH_LOGIN_SUCCESS',
-        severity: 'info',
-        entityType: 'Session',
-        entityId: 'sess-current-web',
-        summary: 'Successful sign-in verified with Argon2id credential check and HTTP-only session cookie.',
-        ipAddress: '127.0.0.1',
-        userAgent: 'Chromium Desktop',
-        metadata: { workspaceScope: 'personal', sessionProtected: true },
-        createdAt: new Date(now - 18 * 60 * 1000).toISOString(),
-      },
-      {
-        id: `aud-${crypto.randomBytes(6).toString('hex')}`,
-        workspaceScope: 'personal',
-        workspaceKey,
-        workspaceName,
-        actorName: 'Saurabh Kumar',
-        actorEmail: 'saurabh.kumar@fintrack.demo',
-        actorRole: 'OWNER',
-        action: 'SETTINGS_UPDATED',
-        severity: 'info',
-        entityType: 'PersonalSettings',
-        entityId: 'profile',
-        summary: 'Initialized personal workspace preferences and notification channels.',
-        ipAddress: '127.0.0.1',
-        userAgent: 'Chromium Desktop',
-        metadata: { defaultCurrency: 'INR', timezone: 'Asia/Kolkata' },
-        createdAt: new Date(now - 4 * 60 * 60 * 1000).toISOString(),
-      },
-    ];
-  }
+  // Never seed simulated login or IP records.
+  return [];
+}
 
-  return [
-    {
-      id: `aud-${crypto.randomBytes(6).toString('hex')}`,
-      workspaceScope: 'business',
-      workspaceKey,
-      workspaceName,
-      actorName: 'Saurabh Kumar',
-      actorEmail: 'saurabh.kumar@fintrack.demo',
-      actorRole: 'OWNER',
-      action: 'WORKSPACE_CREATED',
-      severity: 'info',
-      entityType: 'BusinessWorkspace',
-      entityId: workspaceKey,
-      summary: `Provisioned isolated business workspace for ${workspaceName} with RBAC controls.`,
-      ipAddress: '127.0.0.1',
-      userAgent: 'Chromium Desktop',
-      metadata: { workspaceName, isolationMode: 'strict_company_partition' },
-      createdAt: new Date(now - 2 * 24 * 60 * 60 * 1000).toISOString(),
-    },
-  ];
+const LEGACY_FAKE_SESSION_IDS = new Set([
+  'sess-current-web',
+  'sess-mobile-ios',
+  'sess-workstation',
+]);
+
+function isLegacyFakeAuditLog(entry: StoredAuditLogEntry): boolean {
+  if (
+    entry.entityId === 'sess-current-web' &&
+    entry.summary.includes('Successful sign-in verified with Argon2id')
+  ) {
+    return true;
+  }
+  if (
+    entry.entityId === 'profile' &&
+    entry.summary === 'Initialized personal workspace preferences and notification channels.'
+  ) {
+    return true;
+  }
+  return false;
 }
 
 async function loadGlobalAccountBundle(): Promise<GlobalAccountBundle> {
   const filePath = resolveConfinedPath('account_global.json');
   const existing = await readJsonFile<GlobalAccountBundle>(filePath);
-  if (existing) return existing;
+  if (existing) {
+    const cleanedSessions = (existing.sessions ?? []).filter(
+      (s) => !LEGACY_FAKE_SESSION_IDS.has(s.id)
+    );
+    const hasLegacyIdentity =
+      existing.personalSettings?.email === 'saurabh.kumar@fintrack.demo' ||
+      existing.personalSettings?.phone === '+91 98765 43210';
+    if (cleanedSessions.length !== (existing.sessions ?? []).length || hasLegacyIdentity) {
+      const cleaned: GlobalAccountBundle = {
+        ...existing,
+        personalSettings: hasLegacyIdentity
+          ? {
+              ...defaultPersonalSettings(),
+              theme: existing.personalSettings?.theme ?? 'dark',
+              notificationPreferences:
+                existing.personalSettings?.notificationPreferences ?? {
+                  ...DEFAULT_NOTIFICATION_PREFERENCES,
+                },
+            }
+          : existing.personalSettings,
+        sessions: cleanedSessions,
+      };
+      await atomicWriteJson(filePath, cleaned);
+      return cleaned;
+    }
+    return existing;
+  }
   const created: GlobalAccountBundle = {
     personalSettings: defaultPersonalSettings(),
     sessions: defaultSessions(),
@@ -275,7 +241,15 @@ async function loadWorkspaceBundle(
 ): Promise<WorkspaceSystemBundle> {
   const filePath = resolveConfinedPath(`ws_${safeFileSegment(workspaceKey)}.json`);
   const existing = await readJsonFile<WorkspaceSystemBundle>(filePath);
-  if (existing) return existing;
+  if (existing) {
+    const cleanedLogs = (existing.auditLogs ?? []).filter((entry) => !isLegacyFakeAuditLog(entry));
+    if (cleanedLogs.length !== (existing.auditLogs ?? []).length) {
+      const cleaned: WorkspaceSystemBundle = { ...existing, auditLogs: cleanedLogs };
+      await atomicWriteJson(filePath, cleaned);
+      return cleaned;
+    }
+    return existing;
+  }
 
   const created: WorkspaceSystemBundle = {
     workspaceKey,
@@ -330,8 +304,8 @@ export async function recordWorkspaceAuditEvent(params: {
     workspaceScope: params.workspaceScope,
     workspaceKey: params.workspaceKey,
     workspaceName: params.workspaceName,
-    actorName: (params.actorName ?? 'Saurabh Kumar').slice(0, 120),
-    actorEmail: (params.actorEmail ?? 'saurabh.kumar@fintrack.demo').slice(0, 191),
+    actorName: (params.actorName?.trim() || 'Authenticated User').slice(0, 120),
+    actorEmail: (params.actorEmail?.trim() || '').slice(0, 191),
     actorRole: (params.actorRole ?? 'OWNER').slice(0, 32),
     action: params.action,
     severity: params.severity ?? (params.action === 'AUTH_LOGIN_FAILED' ? 'warning' : 'info'),

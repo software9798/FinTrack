@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -160,6 +160,18 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [notifOpen, setNotifOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [searchFocused, setSearchFocused] = useState(false);
+  const [isCompactViewport, setIsCompactViewport] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 640 : false
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(max-width: 639px)');
+    const sync = () => setIsCompactViewport(mq.matches);
+    sync();
+    mq.addEventListener('change', sync);
+    return () => mq.removeEventListener('change', sync);
+  }, []);
 
   const isBusiness = activeWorkspaceType === 'business';
 
@@ -559,9 +571,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 onFocus={() => setSearchFocused(true)}
                 onBlur={() => setTimeout(() => setSearchFocused(false), 180)}
                 placeholder={
-                  isBusiness
-                    ? 'Search invoices, transactions, bills, reports...'
-                    : 'Search transactions, bills, goals...'
+                  isCompactViewport
+                    ? 'Search...'
+                    : isBusiness
+                      ? 'Search invoices, transactions, bills, reports...'
+                      : 'Search transactions, bills, goals...'
                 }
                 className="h-10 w-full rounded-xl border border-slate-200 bg-slate-50 pl-10 pr-4 text-sm text-slate-900 placeholder:text-slate-400 focus:border-violet-500 focus:outline-none focus:ring-2 focus:ring-violet-500/30 dark:border-violet-400/22 dark:bg-[#111738] dark:text-slate-100 dark:placeholder:text-slate-400"
               />
@@ -832,7 +846,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 aria-expanded={profileOpen}
                 className="flex items-center gap-2.5 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-left transition-colors hover:bg-slate-50 dark:border-violet-400/22 dark:bg-[#111738] dark:hover:border-violet-400/45 cursor-pointer"
               >
-                <UserAvatarBadge initials={user.initials} className="h-8 w-8" />
+                <UserAvatarBadge initials={user.initials} avatarUrl={user.avatarUrl} className="h-8 w-8" />
                 <div className="hidden sm:flex flex-col leading-tight">
                   <span className="text-xs font-semibold text-slate-900 dark:text-white whitespace-nowrap">
                     {user.name}

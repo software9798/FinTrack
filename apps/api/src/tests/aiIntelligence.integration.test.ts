@@ -82,6 +82,11 @@ function createAiPrismaAdapter(): PrismaClient {
       },
     },
 
+    userProfile: {
+      findUnique: async ({ where }: any) =>
+        profiles.find((p) => p.userId === where.userId) ?? null,
+    },
+
     workspace: {
       findUnique: async ({ where, include }: any) => {
         const ws = workspaces.find((w) => w.id === where.id);

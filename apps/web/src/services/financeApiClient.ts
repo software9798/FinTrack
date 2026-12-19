@@ -115,18 +115,164 @@ export interface ApiHealthPayload {
 
 export interface AuthSessionSummary {
   id: string;
+  deviceName?: string | null;
+  deviceLabel: string;
+  deviceType: 'desktop' | 'mobile' | 'tablet' | 'unknown';
+  deviceVendor?: string | null;
+  deviceModel?: string | null;
+  osName?: string | null;
+  osVersion?: string | null;
+  browserName?: string | null;
+  browserVersion?: string | null;
   ipAddress: string | null;
+  approxLocation?: string | null;
   userAgent: string | null;
   lastActiveAt: string;
+  lastActiveLabel?: string;
   expiresAt: string;
+  revokedAt?: string | null;
+  revocationReason?: string | null;
   createdAt: string;
   isCurrent: boolean;
+  status?: 'active' | 'revoked' | 'expired';
 }
+
+export interface AuthSecurityAuditEvent {
+  id: string;
+  action: string;
+  entityType: string;
+  entityId: string | null;
+  ipAddress: string;
+  userAgent: string | null;
+  before: Record<string, unknown> | null;
+  after: Record<string, unknown> | null;
+  createdAt: string;
+}
+
+export interface AuthWorkspaceAuditLog {
+  id: string;
+  workspaceId: string | null;
+  workspaceName: string;
+  workspaceType: 'PERSONAL' | 'BUSINESS';
+  actorName: string;
+  actorEmail: string;
+  action: string;
+  entityType: string;
+  entityId: string | null;
+  ipAddress: string;
+  userAgent: string;
+  before: Record<string, unknown> | null;
+  after: Record<string, unknown> | null;
+  createdAt: string;
+}
+
+export interface NotificationPreferencesPayload {
+  inAppEnabled: boolean;
+  emailDigestEnabled: boolean;
+  billReminders: boolean;
+  invoiceDueReminders: boolean;
+  paymentReceivedAlerts: boolean;
+  overduePaymentAlerts: boolean;
+  budgetThresholdAlerts: boolean;
+  savingsGoalAlerts: boolean;
+  aiAnomalyAlerts: boolean;
+  monthlyReportAlerts: boolean;
+}
+
+export interface FullUserProfilePayload {
+  id: string;
+  email: string;
+  pendingEmail: string | null;
+  isActive: boolean;
+  emailVerified: boolean;
+  emailVerifiedAt: string | null;
+  phoneVerified: boolean;
+  phoneVerifiedAt: string | null;
+  lastLoginAt: string | null;
+  createdAt: string;
+  deletionRequestedAt: string | null;
+  twoFactorEnabled: boolean;
+  twoFactorVerifiedAt: string | null;
+  recoveryCodesRemaining: number;
+  emailDeliveryConfigured: boolean;
+  smsDeliveryConfigured: boolean;
+  emailDeliveryReason: string | null;
+  smsDeliveryReason: string | null;
+  profile: {
+    fullName: string;
+    avatarUrl: string | null;
+    phone: string;
+    timezone: string;
+    preferredCurrency: string;
+    language: string;
+    dateFormat: string;
+    numberFormat: string;
+    firstDayOfWeek: number;
+    fiscalYearStartMonth: number;
+    themePreference: 'dark' | 'light' | 'system';
+    idleTimeoutMinutes: number;
+    loginAlertsEnabled: boolean;
+    aiContextEnabled: boolean;
+    notificationPrivacyMode: boolean;
+    planTier: string;
+    updatedAt: string | null;
+  };
+}
+
+export type LoginSuccessPayload = {
+  requiresTwoFactor?: false;
+  user: { id: string; email: string; emailVerifiedAt: string | null; profile?: { fullName: string } };
+  defaultWorkspace: { id: string; name: string; type: 'PERSONAL' | 'BUSINESS' } | null;
+};
+
+export type LoginChallengePayload = {
+  requiresTwoFactor: true;
+  challengeToken: string;
+  challengeExpiresAt: string;
+  user: { id: string; email: string };
+};
+
+export interface BusinessSettingsApiPayload {
+  role: 'OWNER' | 'ADMIN' | 'ACCOUNTANT' | 'EMPLOYEE';
+  canEdit: boolean;
+  business: {
+    id: string;
+    workspaceId: string;
+    legalName: string;
+    displayName: string;
+    businessType: string | null;
+    industry: string | null;
+    taxId: string | null;
+    panNumber: string | null;
+    logoUrl: string | null;
+    contactEmail: string | null;
+    contactPhone: string | null;
+    baseCurrency: string;
+    fiscalYearStartMonth: number;
+    addressLine1: string | null;
+    city: string | null;
+    country: string | null;
+    website: string | null;
+  };
+  invoiceSettings: {
+    prefix: string;
+    nextInvoiceNumber: number;
+    paymentTermsDays: number;
+    defaultGstRatePct: number;
+    showGstinOnInvoice: boolean;
+    autoRemindDueDays: number;
+    footerNotes: string;
+  };
+  notificationPreferences: NotificationPreferencesPayload;
+}
+
+type SessionInvalidationHandler = (reason: 'SESSION_REVOKED' | 'SESSION_EXPIRED', message: string) => void;
 
 const API_BASE_URL = '/api/v1';
 
 // In-memory workspace header (HTTP-only session cookie is managed automatically by the browser)
 let activeWorkspaceIdHeader: string | null = null;
+let sessionInvalidationHandler: SessionInvalidationHandler | null = null;
 
 export const financeApiClient = {
   baseUrl: API_BASE_URL,
@@ -135,12 +281,19 @@ export const financeApiClient = {
     activeWorkspaceIdHeader = workspaceId;
   },
 
+  onSessionInvalidated(handler: SessionInvalidationHandler | null): void {
+    sessionInvalidationHandler = handler;
+  },
+
   async request<T>(
     path: string,
-    init?: RequestInit & { workspaceId?: string }
+    init?: RequestInit & { workspaceId?: string; isBackground?: boolean }
   ): Promise<ApiEnvelope<T>> {
     const headers = new Headers(init?.headers);
     headers.set('X-Requested-With', 'FinTrack-API');
+    if (init?.isBackground) {
+      headers.set('X-FinTrack-Background', 'true');
+    }
     if (!headers.has('Content-Type') && init?.body) {
       headers.set('Content-Type', 'application/json');
     }
@@ -163,6 +316,14 @@ export const financeApiClient = {
         code === 'VALIDATION_ERROR'
           ? formatValidationErrorMessage(rawMessage, payload.error?.details)
           : rawMessage;
+      if (
+        response.status === 401 &&
+        (code === 'SESSION_REVOKED' || code === 'SESSION_EXPIRED') &&
+        !path.startsWith('/auth/login') &&
+        !path.startsWith('/auth/register')
+      ) {
+        sessionInvalidationHandler?.(code, message);
+      }
       throw new ApiClientError(response.status, code, message, {
         details: payload.error?.details,
         requestId: payload.meta?.requestId ?? response.headers.get('X-Request-Id') ?? undefined,
@@ -185,10 +346,17 @@ export const financeApiClient = {
   },
 
   login(body: { email: string; password: string }) {
-    return this.request<{
-      user: { id: string; email: string; emailVerifiedAt: string | null; profile?: { fullName: string } };
-      defaultWorkspace: { id: string; name: string; type: 'PERSONAL' | 'BUSINESS' } | null;
-    }>('/auth/login', { method: 'POST', body: JSON.stringify(body) });
+    return this.request<LoginSuccessPayload | LoginChallengePayload>('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  },
+
+  verifyTwoFactorLogin(body: { challengeToken: string; code?: string; recoveryCode?: string }) {
+    return this.request<LoginSuccessPayload>('/auth/2fa/verify-login', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
   },
 
   logout() {
@@ -210,17 +378,88 @@ export const financeApiClient = {
   },
 
   verifyEmail(token: string) {
-    return this.request<{ verified: boolean; verifiedAt: string }>('/auth/verify-email', {
+    return this.request<{ verified: boolean; verifiedAt: string; emailChanged?: boolean }>(
+      '/auth/verify-email',
+      {
+        method: 'POST',
+        body: JSON.stringify({ token }),
+      }
+    );
+  },
+
+  resendEmailVerification() {
+    return this.request<{
+      alreadyVerified: boolean;
+      sent: boolean;
+      deliveryConfigured: boolean;
+      provider?: string;
+      reason?: string | null;
+      expiresAt?: string;
+      targetEmail?: string;
+    }>('/auth/resend-verification', { method: 'POST' });
+  },
+
+  requestEmailChange(body: { newEmail: string; currentPassword: string }) {
+    return this.request<{
+      pendingEmail: string;
+      verification: {
+        sent: boolean;
+        deliveryConfigured: boolean;
+        reason?: string | null;
+        targetEmail?: string;
+      };
+    }>('/auth/email/change-request', {
       method: 'POST',
-      body: JSON.stringify({ token }),
+      body: JSON.stringify(body),
+    });
+  },
+
+  startTwoFactorSetup(currentPassword: string) {
+    return this.request<{
+      qrCodeDataUrl: string;
+      manualKey: string;
+      otpAuthUri: string;
+      issuer: string;
+    }>('/auth/2fa/setup/start', {
+      method: 'POST',
+      body: JSON.stringify({ currentPassword }),
+    });
+  },
+
+  confirmTwoFactorSetup(code: string) {
+    return this.request<{
+      enabled: boolean;
+      verifiedAt: string;
+      recoveryCodes: string[];
+    }>('/auth/2fa/setup/confirm', {
+      method: 'POST',
+      body: JSON.stringify({ code }),
+    });
+  },
+
+  regenerateRecoveryCodes(currentPassword: string) {
+    return this.request<{ recoveryCodes: string[] }>('/auth/2fa/recovery-codes/regenerate', {
+      method: 'POST',
+      body: JSON.stringify({ currentPassword }),
+    });
+  },
+
+  disableTwoFactor(body: { currentPassword: string; code?: string; recoveryCode?: string }) {
+    return this.request<{ disabled: boolean; alreadyDisabled?: boolean }>('/auth/2fa/disable', {
+      method: 'POST',
+      body: JSON.stringify(body),
     });
   },
 
   changePassword(body: { currentPassword: string; newPassword: string }) {
-    return this.request<{ changed: boolean }>('/auth/change-password', {
+    return this.request<{ changed: boolean; revokedSessionsCount?: number }>('/auth/change-password', {
       method: 'POST',
       body: JSON.stringify(body),
     });
+  },
+
+  getFullProfile() {
+    return this.request<FullUserProfilePayload>('/users/me');
   },
 
   updateProfile(body: {
@@ -228,15 +467,105 @@ export const financeApiClient = {
     phone?: string;
     timezone?: string;
     preferredCurrency?: string;
+    language?: string;
+    dateFormat?: string;
+    numberFormat?: string;
+    firstDayOfWeek?: number;
+    fiscalYearStartMonth?: number;
+    themePreference?: 'dark' | 'light' | 'system';
+    idleTimeoutMinutes?: number;
+    loginAlertsEnabled?: boolean;
+    aiContextEnabled?: boolean;
+    notificationPrivacyMode?: boolean;
+    avatarUrl?: string | null;
   }) {
-    return this.request<Record<string, unknown>>('/users/me', {
+    return this.request<FullUserProfilePayload>('/users/me', {
       method: 'PATCH',
       body: JSON.stringify(body),
     });
   },
 
+  exportAccountData() {
+    return this.request<Record<string, unknown>>('/users/me/export');
+  },
+
+  deleteAccount(body: { currentPassword: string; confirmation: 'DELETE' }) {
+    return this.request<{ deleted: boolean; deletionRequestedAt?: string }>('/users/me/delete-request', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  },
+
+  getBusinessSettings(workspaceId: string) {
+    return this.request<BusinessSettingsApiPayload>('/system/business-settings', { workspaceId });
+  },
+
+  updateBusinessSettings(
+    workspaceId: string,
+    body: {
+      companyName?: string;
+      legalName?: string;
+      businessType?: string;
+      industry?: string;
+      gstin?: string;
+      pan?: string;
+      contactEmail?: string;
+      contactPhone?: string;
+      website?: string;
+      address?: string;
+      city?: string;
+      country?: string;
+      defaultCurrency?: string;
+      fiscalYearStartMonth?: number;
+      invoiceSettings?: Partial<BusinessSettingsApiPayload['invoiceSettings']>;
+      notificationPreferences?: Partial<NotificationPreferencesPayload>;
+    }
+  ) {
+    return this.request<{
+      business: Record<string, unknown>;
+      invoiceSettings: BusinessSettingsApiPayload['invoiceSettings'];
+      notificationPreferences?: NotificationPreferencesPayload;
+    }>('/system/business-settings', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+      workspaceId,
+    });
+  },
+
+  exportBusinessData(workspaceId: string) {
+    return this.request<Record<string, unknown>>('/system/business-export', { workspaceId });
+  },
+
+  getNotificationPreferences(workspaceId?: string) {
+    return this.request<{ preferences: NotificationPreferencesPayload }>(
+      '/system/notification-preferences',
+      { workspaceId }
+    );
+  },
+
+  updateNotificationPreferences(
+    prefs: Partial<NotificationPreferencesPayload>,
+    workspaceId?: string
+  ) {
+    return this.request<{ preferences: NotificationPreferencesPayload }>(
+      '/system/notification-preferences',
+      {
+        method: 'PUT',
+        body: JSON.stringify(prefs),
+        workspaceId,
+      }
+    );
+  },
+
   listSessions() {
     return this.request<AuthSessionSummary[]>('/auth/sessions');
+  },
+
+  renameSession(sessionId: string, deviceName: string | null) {
+    return this.request<AuthSessionSummary>(
+      `/auth/sessions/${encodeURIComponent(sessionId)}`,
+      { method: 'PATCH', body: JSON.stringify({ deviceName }) }
+    );
   },
 
   revokeSession(sessionId: string) {
@@ -250,6 +579,37 @@ export const financeApiClient = {
     return this.request<{ revokedCount: number }>('/auth/sessions/revoke-others', {
       method: 'POST',
     });
+  },
+
+  listLoginHistory(limit = 50) {
+    return this.request<AuthSessionSummary[]>(`/auth/login-history?limit=${encodeURIComponent(String(limit))}`);
+  },
+
+  listSecurityEvents(filters?: { action?: string; search?: string; limit?: number }) {
+    const params = new URLSearchParams();
+    if (filters?.action && filters.action !== 'ALL') params.set('action', filters.action);
+    if (filters?.search?.trim()) params.set('search', filters.search.trim());
+    if (filters?.limit) params.set('limit', String(filters.limit));
+    const qs = params.toString();
+    return this.request<AuthSecurityAuditEvent[]>(`/auth/security-events${qs ? `?${qs}` : ''}`);
+  },
+
+  listWorkspaceAuditLogs(
+    workspaceId: string,
+    filters?: { action?: string; search?: string; limit?: number }
+  ) {
+    const params = new URLSearchParams();
+    if (filters?.action && filters.action !== 'ALL') params.set('action', filters.action);
+    if (filters?.search?.trim()) params.set('search', filters.search.trim());
+    if (filters?.limit) params.set('limit', String(filters.limit));
+    const qs = params.toString();
+    return this.request<{
+      workspaceId: string;
+      workspaceName: string;
+      workspaceType: 'PERSONAL' | 'BUSINESS';
+      totalCount: number;
+      logs: AuthWorkspaceAuditLog[];
+    }>(`/system/audit-logs${qs ? `?${qs}` : ''}`, { workspaceId });
   },
 
   /* ---- Workspace & Business Management Endpoints ---- */

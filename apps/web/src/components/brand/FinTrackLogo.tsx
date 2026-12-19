@@ -143,17 +143,25 @@ export function AiAssistantBotArt({ className = 'h-32 w-32' }: { className?: str
 
 export function UserAvatarBadge({
   initials,
+  avatarUrl,
   className = 'h-9 w-9',
 }: {
   initials: string;
+  avatarUrl?: string | null;
   className?: string;
 }) {
+  const safeUrl =
+    avatarUrl && /^(https?:\/\/|\/api\/v1\/)/i.test(avatarUrl.trim()) ? avatarUrl.trim() : null;
   return (
     <div
-      className={`relative flex shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-violet-500 via-indigo-600 to-cyan-500 text-xs font-bold text-white shadow-[0_0_12px_rgba(124,58,237,0.45)] ${className}`}
+      className={`relative flex shrink-0 items-center justify-center overflow-hidden rounded-full bg-gradient-to-br from-violet-500 via-indigo-600 to-cyan-500 text-xs font-bold text-white shadow-[0_0_12px_rgba(124,58,237,0.45)] ${className}`}
       aria-hidden="true"
     >
-      {initials}
+      {safeUrl ? (
+        <img src={safeUrl} alt="" className="h-full w-full object-cover" />
+      ) : (
+        initials
+      )}
     </div>
   );
 }

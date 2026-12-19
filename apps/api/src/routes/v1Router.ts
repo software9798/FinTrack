@@ -62,6 +62,7 @@ import {
   forgotPasswordSchema,
   inviteMemberSchema,
   listAuditLogsQuerySchema,
+  accountDeletionSchema,
   listDocumentsQuerySchema,
   listTransactionsQuerySchema,
   loginApiSchema,
@@ -71,12 +72,18 @@ import {
   profitLossQuerySchema,
   recordAuditEventSchema,
   registerApiSchema,
+  renameSessionSchema,
   renderExportBodySchema,
   reportFilterQuerySchema,
+  requestEmailChangeSchema,
   resetPasswordSchema,
   signedUrlRequestSchema,
   switchWorkspaceSchema,
   syncNotificationsBodySchema,
+  twoFactorCodeSchema,
+  twoFactorDisableSchema,
+  twoFactorSetupStartSchema,
+  twoFactorVerifyLoginSchema,
   updateAccountApiSchema,
   updateAssetApiSchema,
   updateBillApiSchema,
@@ -222,6 +229,12 @@ authRouter.post(
   asyncHandler(authWorkspaceCtrl.changePassword)
 );
 authRouter.get('/sessions', requireAuth, asyncHandler(authWorkspaceCtrl.listSessions));
+authRouter.patch(
+  '/sessions/:sessionId',
+  requireAuth,
+  validateBody(renameSessionSchema),
+  asyncHandler(authWorkspaceCtrl.renameSession)
+);
 authRouter.delete(
   '/sessions/:sessionId',
   requireAuth,
@@ -231,6 +244,53 @@ authRouter.post(
   '/sessions/revoke-others',
   requireAuth,
   asyncHandler(authWorkspaceCtrl.revokeOtherSessions)
+);
+authRouter.get('/login-history', requireAuth, asyncHandler(authWorkspaceCtrl.loginHistory));
+authRouter.get(
+  '/security-events',
+  requireAuth,
+  asyncHandler(authWorkspaceCtrl.listSecurityEvents)
+);
+authRouter.post(
+  '/2fa/verify-login',
+  authRateLimiter,
+  validateBody(twoFactorVerifyLoginSchema),
+  asyncHandler(authWorkspaceCtrl.verifyTwoFactorLogin)
+);
+authRouter.post(
+  '/2fa/setup/start',
+  requireAuth,
+  passwordRecoveryRateLimiter,
+  validateBody(twoFactorSetupStartSchema),
+  asyncHandler(authWorkspaceCtrl.startTwoFactorSetup)
+);
+authRouter.post(
+  '/2fa/setup/confirm',
+  requireAuth,
+  passwordRecoveryRateLimiter,
+  validateBody(twoFactorCodeSchema),
+  asyncHandler(authWorkspaceCtrl.confirmTwoFactorSetup)
+);
+authRouter.post(
+  '/2fa/recovery-codes/regenerate',
+  requireAuth,
+  passwordRecoveryRateLimiter,
+  validateBody(twoFactorSetupStartSchema),
+  asyncHandler(authWorkspaceCtrl.regenerateRecoveryCodes)
+);
+authRouter.post(
+  '/2fa/disable',
+  requireAuth,
+  passwordRecoveryRateLimiter,
+  validateBody(twoFactorDisableSchema),
+  asyncHandler(authWorkspaceCtrl.disableTwoFactor)
+);
+authRouter.post(
+  '/email/change-request',
+  requireAuth,
+  passwordRecoveryRateLimiter,
+  validateBody(requestEmailChangeSchema),
+  asyncHandler(authWorkspaceCtrl.requestEmailChange)
 );
 authRouter.get('/me', requireAuth, asyncHandler(authWorkspaceCtrl.me));
 v1Router.use('/auth', authRouter);
@@ -242,6 +302,13 @@ const usersRouter = Router();
 usersRouter.use(requireAuth);
 usersRouter.get('/me', asyncHandler(authWorkspaceCtrl.getProfile));
 usersRouter.patch('/me', validateBody(updateProfileSchema), asyncHandler(authWorkspaceCtrl.updateProfile));
+usersRouter.get('/me/export', asyncHandler(authWorkspaceCtrl.exportAccountData));
+usersRouter.post(
+  '/me/delete-request',
+  passwordRecoveryRateLimiter,
+  validateBody(accountDeletionSchema),
+  asyncHandler(authWorkspaceCtrl.deleteAccount)
+);
 v1Router.use('/users', usersRouter);
 
 /* ============================================================================
@@ -1090,6 +1157,23 @@ authSystemRouter.post(
   '/support-tickets',
   validateBody(createSupportTicketSchema),
   asyncHandler(systemCtrl.authCreateSupportTicket)
+);
+systemRouter.post('/reminders/run', asyncHandler(systemCtrl.runCronReminders));
+
+authSystemRouter.get(
+  '/business-export',
+  requireWorkspaceAccess([...ADMIN_WRITE_ROLES]),
+  requireBusinessWorkspace,
+  asyncHandler(systemCtrl.authExportBusinessData)
+);
+authSystemRouter.get(
+  '/notification-preferences',
+  asyncHandler(systemCtrl.authGetNotificationPreferences)
+);
+authSystemRouter.put(
+  '/notification-preferences',
+  validateBody(notificationPreferencesSchema),
+  asyncHandler(systemCtrl.authUpdateNotificationPreferences)
 );
 authSystemRouter.get(
   '/reconciliation',

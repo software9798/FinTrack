@@ -1,6 +1,6 @@
 import type { Prisma, WorkspaceRole } from '@prisma/client';
 import { getPrismaClient } from '../config/database';
-import { serverEnv } from '../config/env';
+import { loadServerEnv, serverEnv } from '../config/env';
 import {
   AppError,
   BadRequestError,
@@ -18,6 +18,165 @@ import {
   hashToken,
   verifyPassword,
 } from '../utils/security';
+import {
+  assessLoginRiskIndicators,
+  formatDeviceLabel,
+  formatRelativeActivity,
+  maskIpAddress,
+} from './sessionMetadataService';
+import { sanitizeAuditMetadata } from './systemSecurityService';
+import {
+  computeIdleExpiry,
+  issueTwoFactorChallengeToken,
+} from './totpCryptoService';
+
+export interface SessionClientMeta {
+  ipAddress?: string | null;
+  userAgent?: string | null;
+  deviceType?: 'desktop' | 'mobile' | 'tablet' | 'unknown';
+  deviceVendor?: string | null;
+  deviceModel?: string | null;
+  osName?: string | null;
+  osVersion?: string | null;
+  browserName?: string | null;
+  browserVersion?: string | null;
+  approxLocation?: string | null;
+  priorSessionToken?: string | null;
+}
+
+const ACCOUNT_SECURITY_AUDIT_ACTIONS = [
+  'LOGIN_SUCCESS',
+  'LOGIN_FAILED',
+  'LOGOUT',
+  'AUTH_LOGIN',
+  'AUTH_LOGOUT',
+  'AUTH_REGISTER',
+  'PASSWORD_CHANGED',
+  'AUTH_PASSWORD_CHANGED',
+  'AUTH_PASSWORD_RESET_REQUESTED',
+  'AUTH_PASSWORD_RESET_COMPLETED',
+  'AUTH_EMAIL_VERIFIED',
+  'SESSION_REVOKED',
+  'AUTH_SESSION_REVOKED',
+  'ALL_OTHER_SESSIONS_REVOKED',
+  'AUTH_OTHER_SESSIONS_REVOKED',
+  'DEVICE_RENAMED',
+  'SESSION_EXPIRED',
+] as const;
+
+const FAILED_LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const FAILED_LOGIN_ALERT_THRESHOLD = 3;
+
+function buildSessionData(meta: SessionClientMeta, overrides?: { deviceName?: string | null }) {
+  return {
+    deviceName: overrides?.deviceName ?? null,
+    deviceType: meta.deviceType ?? 'unknown',
+    deviceVendor: meta.deviceVendor ?? null,
+    deviceModel: meta.deviceModel ?? null,
+    osName: meta.osName ?? null,
+    osVersion: meta.osVersion ?? null,
+    browserName: meta.browserName ?? null,
+    browserVersion: meta.browserVersion ?? null,
+    ipAddress: meta.ipAddress ?? null,
+    approxLocation: meta.approxLocation ?? null,
+    userAgent: meta.userAgent ?? null,
+  };
+}
+
+function serializeSessionSummary(
+  s: {
+    id: bigint;
+    deviceName?: string | null;
+    deviceType?: string | null;
+    deviceVendor?: string | null;
+    deviceModel?: string | null;
+    osName?: string | null;
+    osVersion?: string | null;
+    browserName?: string | null;
+    browserVersion?: string | null;
+    ipAddress?: string | null;
+    approxLocation?: string | null;
+    userAgent?: string | null;
+    lastActiveAt: Date;
+    expiresAt: Date;
+    revokedAt?: Date | null;
+    revocationReason?: string | null;
+    createdAt: Date;
+  },
+  currentSessionId: bigint | null,
+  now: Date = new Date()
+) {
+  const isRevoked = s.revokedAt !== null && s.revokedAt !== undefined;
+  const isExpired = s.expiresAt.getTime() <= now.getTime();
+  const status: 'active' | 'revoked' | 'expired' = isRevoked
+    ? 'revoked'
+    : isExpired
+      ? 'expired'
+      : 'active';
+
+  const deviceType = (s.deviceType ?? 'unknown') as 'desktop' | 'mobile' | 'tablet' | 'unknown';
+  const deviceLabel = formatDeviceLabel({
+    deviceName: s.deviceName ?? null,
+    browserName: s.browserName ?? null,
+    browserVersion: s.browserVersion ?? null,
+    osName: s.osName ?? null,
+    osVersion: s.osVersion ?? null,
+    deviceVendor: s.deviceVendor ?? null,
+    deviceModel: s.deviceModel ?? null,
+    deviceType,
+  });
+
+  return {
+    id: s.id,
+    deviceName: s.deviceName ?? null,
+    deviceLabel,
+    deviceType,
+    deviceVendor: s.deviceVendor ?? null,
+    deviceModel: s.deviceModel ?? null,
+    osName: s.osName ?? null,
+    osVersion: s.osVersion ?? null,
+    browserName: s.browserName ?? null,
+    browserVersion: s.browserVersion ?? null,
+    ipAddress: maskIpAddress(s.ipAddress),
+    approxLocation: s.approxLocation ?? null,
+    userAgent: s.userAgent ?? null,
+    lastActiveAt: s.lastActiveAt,
+    lastActiveLabel: formatRelativeActivity(s.lastActiveAt, now),
+    expiresAt: s.expiresAt,
+    revokedAt: s.revokedAt ?? null,
+    revocationReason: s.revocationReason ?? null,
+    createdAt: s.createdAt,
+    isCurrent: currentSessionId !== null && s.id === currentSessionId && status === 'active',
+    status,
+  };
+}
+
+async function emitSecurityNotification(
+  prisma: ReturnType<typeof getPrismaClient>,
+  params: {
+    userId: bigint;
+    type: string;
+    title: string;
+    message: string;
+    actionUrl?: string;
+  }
+): Promise<void> {
+  const notifModel = (prisma as unknown as { notification?: { create?: (args: unknown) => Promise<unknown> } })
+    .notification;
+  if (!notifModel?.create) return;
+  await notifModel
+    .create({
+      data: {
+        workspaceId: null,
+        userId: params.userId,
+        type: params.type,
+        title: params.title.slice(0, 160),
+        message: params.message.slice(0, 1000),
+        actionUrl: params.actionUrl ?? '/security',
+      },
+    })
+    .catch(() => undefined);
+}
 
 const DEFAULT_PERSONAL_CATEGORIES = [
   { name: 'Salary', kind: 'INCOME' as const, colorHex: '#10B981' },
@@ -63,7 +222,7 @@ async function revokePriorSessionIfPresent(
   const priorHash = hashToken(priorRawToken);
   await tx.userSession.updateMany({
     where: { tokenHash: priorHash, revokedAt: null },
-    data: { revokedAt: new Date() },
+    data: { revokedAt: new Date(), revocationReason: 'SESSION_ROTATED' },
   });
 }
 
@@ -84,7 +243,7 @@ export async function registerUser(
       taxId?: string;
     };
   },
-  meta: { ipAddress?: string; userAgent?: string; priorSessionToken?: string | null }
+  meta: SessionClientMeta
 ) {
   const prisma = getPrismaClient();
   const normalizedEmail = input.email.trim().toLowerCase();
@@ -190,8 +349,7 @@ export async function registerUser(
       data: {
         userId: user.id,
         tokenHash: sessionTokenHash,
-        ipAddress: meta.ipAddress,
-        userAgent: meta.userAgent,
+        ...buildSessionData(meta),
         lastActiveAt: new Date(),
         expiresAt,
       },
@@ -208,13 +366,20 @@ export async function registerUser(
 
     await tx.auditLog.create({
       data: {
-        workspaceId: personalWorkspace.id,
+        workspaceId: null,
         userId: user.id,
         action: 'AUTH_REGISTER',
         entityType: 'User',
         entityId: user.id.toString(),
-        ipAddress: meta.ipAddress,
-        userAgent: meta.userAgent,
+        ipAddress: meta.ipAddress ?? null,
+        userAgent: meta.userAgent ?? null,
+        afterJson: sanitizeAuditMetadata({
+          sessionId: session.id.toString(),
+          deviceType: session.deviceType,
+          osName: session.osName,
+          browserName: session.browserName,
+          approxLocation: session.approxLocation,
+        }) as Prisma.InputJsonValue,
       },
     });
 
@@ -251,7 +416,7 @@ export async function registerUser(
 
 export async function loginUser(
   input: { email: string; password: string },
-  meta: { ipAddress?: string; userAgent?: string; priorSessionToken?: string | null }
+  meta: SessionClientMeta
 ) {
   const prisma = getPrismaClient();
   const normalizedEmail = input.email.trim().toLowerCase();
@@ -266,41 +431,205 @@ export async function loginUser(
 
   const valid = await verifyPassword(input.password, user.passwordHash);
   if (!valid) {
+    await prisma.auditLog
+      .create({
+        data: {
+          workspaceId: null,
+          userId: user.id,
+          action: 'LOGIN_FAILED',
+          entityType: 'User',
+          entityId: user.id.toString(),
+          ipAddress: meta.ipAddress ?? null,
+          userAgent: meta.userAgent ?? null,
+          afterJson: sanitizeAuditMetadata({
+            deviceType: meta.deviceType ?? 'unknown',
+            osName: meta.osName ?? null,
+            browserName: meta.browserName ?? null,
+            approxLocation: meta.approxLocation ?? null,
+            reason: 'INVALID_CREDENTIALS',
+          }) as Prisma.InputJsonValue,
+        },
+      })
+      .catch(() => undefined);
+
+    // Check recent failed login attempts for in-app security notification
+    const auditModel = prisma.auditLog as unknown as {
+      count?: (args: unknown) => Promise<number>;
+    };
+    if (auditModel.count) {
+      const since = new Date(Date.now() - FAILED_LOGIN_WINDOW_MS);
+      const recentFailed = await auditModel
+        .count({
+          where: {
+            userId: user.id,
+            workspaceId: null,
+            action: 'LOGIN_FAILED',
+            createdAt: { gte: since },
+          },
+        })
+        .catch(() => 0);
+      if (recentFailed >= FAILED_LOGIN_ALERT_THRESHOLD) {
+        const deviceDesc = formatDeviceLabel({
+          browserName: meta.browserName ?? null,
+          osName: meta.osName ?? null,
+          deviceType: meta.deviceType ?? 'unknown',
+        });
+        await emitSecurityNotification(prisma, {
+          userId: user.id,
+          type: 'SECURITY_MULTIPLE_FAILED_LOGINS',
+          title: 'Multiple failed sign-in attempts detected',
+          message: `We detected ${recentFailed} failed sign-in attempts in the last 15 minutes (${deviceDesc}, IP ${maskIpAddress(meta.ipAddress)}). If this was not you, consider updating your password.`,
+          actionUrl: '/security',
+        });
+      }
+    }
+
     throw new UnauthorizedError('Invalid email or password.');
   }
 
+  // TWO-FACTOR GATE: Never issue a session cookie until the second factor succeeds!
+  if (user.twoFactorEnabled) {
+    const env = loadServerEnv();
+    const challenge = issueTwoFactorChallengeToken({
+      userId: user.id,
+      signingSecret: env.sessionSigningSecret,
+    });
+    return {
+      requiresTwoFactor: true as const,
+      challengeToken: challenge.token,
+      challengeExpiresAt: challenge.expiresAt,
+      user: {
+        id: user.id,
+        email: user.email,
+      },
+    };
+  }
+
+  // Inspect prior sessions (non-blocking best-effort) to evaluate risk indicators
+  const previousSessions = await prisma.userSession
+    .findMany({
+      where: { userId: user.id },
+      orderBy: { createdAt: 'desc' },
+      take: 20,
+      select: {
+        deviceType: true,
+        osName: true,
+        browserName: true,
+        ipAddress: true,
+        approxLocation: true,
+      },
+    })
+    .catch(() => []);
+
+  const risk = assessLoginRiskIndicators(
+    {
+      deviceType: meta.deviceType ?? 'unknown',
+      deviceVendor: meta.deviceVendor ?? null,
+      deviceModel: meta.deviceModel ?? null,
+      osName: meta.osName ?? null,
+      osVersion: meta.osVersion ?? null,
+      browserName: meta.browserName ?? null,
+      browserVersion: meta.browserVersion ?? null,
+      userAgent: meta.userAgent ?? null,
+      ipAddress: meta.ipAddress ?? null,
+      approxLocation: meta.approxLocation ?? null,
+    },
+    previousSessions.map((ps) => ({
+      deviceType: ps.deviceType ?? 'unknown',
+      osName: ps.osName ?? null,
+      browserName: ps.browserName ?? null,
+      ipAddress: ps.ipAddress ?? null,
+      approxLocation: ps.approxLocation ?? null,
+    }))
+  );
+
   // Always rotate session token on login (anti-session-fixation)
+  const now = new Date();
   const rawToken = generateSessionToken();
   const tokenHash = hashToken(rawToken);
-  const expiresAt = new Date(Date.now() + serverEnv.sessionTtlHours * 3600 * 1000);
+  const expiresAt = new Date(now.getTime() + serverEnv.sessionTtlHours * 3600 * 1000);
+  const idleExpiresAt = computeIdleExpiry({
+    nowMs: now.getTime(),
+    idleTimeoutMinutes: user.profile?.idleTimeoutMinutes ?? 60,
+    absoluteExpiresAt: expiresAt,
+  });
 
   const session = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
     await revokePriorSessionIfPresent(tx, meta.priorSessionToken);
+
+    await tx.user
+      .update({
+        where: { id: user.id },
+        data: { lastLoginAt: now },
+      })
+      .catch(() => undefined);
 
     const created = await tx.userSession.create({
       data: {
         userId: user.id,
         tokenHash,
-        ipAddress: meta.ipAddress,
-        userAgent: meta.userAgent,
-        lastActiveAt: new Date(),
+        ...buildSessionData(meta),
+        lastActiveAt: now,
+        lastUserActivityAt: now,
+        idleExpiresAt,
         expiresAt,
       },
     });
 
     await tx.auditLog.create({
       data: {
+        workspaceId: null,
         userId: user.id,
-        action: 'AUTH_LOGIN',
-        entityType: 'User',
-        entityId: user.id.toString(),
-        ipAddress: meta.ipAddress,
-        userAgent: meta.userAgent,
+        action: 'LOGIN_SUCCESS',
+        entityType: 'UserSession',
+        entityId: created.id.toString(),
+        ipAddress: meta.ipAddress ?? null,
+        userAgent: meta.userAgent ?? null,
+        afterJson: sanitizeAuditMetadata({
+          sessionId: created.id.toString(),
+          deviceType: created.deviceType,
+          osName: created.osName,
+          osVersion: created.osVersion,
+          browserName: created.browserName,
+          browserVersion: created.browserVersion,
+          approxLocation: created.approxLocation,
+          riskIndicators: risk.reasons,
+        }) as Prisma.InputJsonValue,
       },
     });
 
     return created;
   });
+
+  // Trigger truthful in-app security notifications for risk indicators (respecting optional alert preference)
+  if (user.profile?.loginAlertsEnabled !== false) {
+    const deviceLabel = formatDeviceLabel({
+      browserName: meta.browserName ?? null,
+      browserVersion: meta.browserVersion ?? null,
+      osName: meta.osName ?? null,
+      osVersion: meta.osVersion ?? null,
+      deviceType: meta.deviceType ?? 'unknown',
+    });
+    const locationText = meta.approxLocation ? ` near ${meta.approxLocation}` : '';
+
+    if (risk.isNewDevice || risk.isUnrecognizedBrowserOrOs) {
+      await emitSecurityNotification(prisma, {
+        userId: user.id,
+        type: risk.isNewDevice ? 'SECURITY_NEW_DEVICE' : 'SECURITY_UNRECOGNIZED_BROWSER',
+        title: risk.isNewDevice ? 'New device sign-in' : 'Sign-in from an unrecognized browser or OS',
+        message: `Your account signed in from ${deviceLabel}${locationText} (IP ${maskIpAddress(meta.ipAddress)}). Review Active Devices if this looks unfamiliar.`,
+        actionUrl: '/security',
+      });
+    } else if (risk.isNewLocationOrIpPrefix) {
+      await emitSecurityNotification(prisma, {
+        userId: user.id,
+        type: 'SECURITY_SUSPICIOUS_LOGIN',
+        title: 'Sign-in from a new network or approximate location',
+        message: `We noticed a sign-in from ${deviceLabel}${locationText} (IP ${maskIpAddress(meta.ipAddress)}). Network or VPN changes can trigger this notice.`,
+        actionUrl: '/security',
+      });
+    }
+  }
 
   const memberships = await prisma.workspaceMember.findMany({
     where: {
@@ -336,6 +665,7 @@ export async function loginUser(
     null;
 
   return {
+    requiresTwoFactor: false as const,
     token: rawToken,
     sessionId: session.id,
     expiresAt,
@@ -351,19 +681,26 @@ export async function loginUser(
   };
 }
 
-export async function logoutSession(sessionId: bigint, userId: bigint) {
+export async function logoutSession(
+  sessionId: bigint,
+  userId: bigint,
+  meta?: { ipAddress?: string | null; userAgent?: string | null }
+) {
   const prisma = getPrismaClient();
   await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
     await tx.userSession.update({
       where: { id: sessionId },
-      data: { revokedAt: new Date() },
+      data: { revokedAt: new Date(), revocationReason: 'LOGOUT' },
     });
     await tx.auditLog.create({
       data: {
+        workspaceId: null,
         userId,
-        action: 'AUTH_LOGOUT',
+        action: 'LOGOUT',
         entityType: 'UserSession',
         entityId: sessionId.toString(),
+        ipAddress: meta?.ipAddress ?? null,
+        userAgent: meta?.userAgent ?? null,
       },
     });
   });
@@ -487,19 +824,29 @@ export async function resetPasswordWithToken(
     // Security requirement: revoke ALL active sessions upon password reset
     await tx.userSession.updateMany({
       where: { userId: authToken.userId, revokedAt: null },
-      data: { revokedAt: now },
+      data: { revokedAt: now, revocationReason: 'PASSWORD_RESET' },
     });
 
     await tx.auditLog.create({
       data: {
+        workspaceId: null,
         userId: authToken.userId,
-        action: 'AUTH_PASSWORD_RESET_COMPLETED',
+        action: 'PASSWORD_CHANGED',
         entityType: 'User',
         entityId: authToken.userId.toString(),
-        ipAddress: meta.ipAddress,
-        userAgent: meta.userAgent,
+        ipAddress: meta.ipAddress ?? null,
+        userAgent: meta.userAgent ?? null,
+        afterJson: { method: 'password_reset', allSessionsRevoked: true },
       },
     });
+  });
+
+  await emitSecurityNotification(prisma, {
+    userId: authToken.userId,
+    type: 'SECURITY_PASSWORD_CHANGED',
+    title: 'Password reset completed',
+    message: 'Your FinTrack password was reset and all previous device sessions were signed out.',
+    actionUrl: '/security',
   });
 
   return { reset: true, sessionsRevoked: true };
@@ -591,7 +938,7 @@ export async function changePassword(
   userId: bigint,
   currentSessionId: bigint,
   input: { currentPassword: string; newPassword: string },
-  meta: { ipAddress?: string; userAgent?: string }
+  meta: SessionClientMeta
 ) {
   const prisma = getPrismaClient();
   const user = await prisma.user.findUnique({ where: { id: userId } });
@@ -604,30 +951,41 @@ export async function changePassword(
     throw new UnauthorizedError('Current password is incorrect.', 'INVALID_CURRENT_PASSWORD');
   }
 
+  const existingCurrent = await prisma.userSession
+    .findUnique({ where: { id: currentSessionId } })
+    .catch(() => null);
+
   const newPasswordHash = await hashPassword(input.newPassword);
   const rawNewToken = generateSessionToken();
   const newTokenHash = hashToken(rawNewToken);
   const expiresAt = new Date(Date.now() + serverEnv.sessionTtlHours * 3600 * 1000);
   const now = new Date();
 
-  const rotatedSession = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+  const result = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
     await tx.user.update({
       where: { id: userId },
       data: { passwordHash: newPasswordHash },
     });
 
-    // Revoke ALL existing sessions (including the current one) and issue a fresh rotated session
+    // Revoke all other active sessions first with explicit reason
+    const revokedOthers = await tx.userSession.updateMany({
+      where: { userId, revokedAt: null, id: { not: currentSessionId } },
+      data: { revokedAt: now, revocationReason: 'PASSWORD_CHANGED' },
+    });
+
+    // Rotate the current session token and revoke the old session record
     await tx.userSession.updateMany({
-      where: { userId, revokedAt: null },
-      data: { revokedAt: now },
+      where: { id: currentSessionId, userId, revokedAt: null },
+      data: { revokedAt: now, revocationReason: 'PASSWORD_ROTATED' },
     });
 
     const freshSession = await tx.userSession.create({
       data: {
         userId,
         tokenHash: newTokenHash,
-        ipAddress: meta.ipAddress,
-        userAgent: meta.userAgent,
+        ...buildSessionData(meta, {
+          deviceName: existingCurrent?.deviceName ?? null,
+        }),
         lastActiveAt: now,
         expiresAt,
       },
@@ -635,24 +993,39 @@ export async function changePassword(
 
     await tx.auditLog.create({
       data: {
+        workspaceId: null,
         userId,
-        action: 'AUTH_PASSWORD_CHANGED',
+        action: 'PASSWORD_CHANGED',
         entityType: 'User',
         entityId: userId.toString(),
-        afterJson: { previousSessionId: currentSessionId.toString(), newSessionId: freshSession.id.toString() },
-        ipAddress: meta.ipAddress,
-        userAgent: meta.userAgent,
+        afterJson: sanitizeAuditMetadata({
+          previousSessionId: currentSessionId.toString(),
+          newSessionId: freshSession.id.toString(),
+          revokedOtherSessionsCount: revokedOthers.count,
+          passwordHashAlgorithm: 'argon2id',
+        }) as Prisma.InputJsonValue,
+        ipAddress: meta.ipAddress ?? null,
+        userAgent: meta.userAgent ?? null,
       },
     });
 
-    return freshSession;
+    return { freshSession, revokedOthersCount: revokedOthers.count };
+  });
+
+  await emitSecurityNotification(prisma, {
+    userId,
+    type: 'SECURITY_PASSWORD_CHANGED',
+    title: 'Password changed',
+    message: `Your password was updated using Argon2id and ${result.revokedOthersCount} other active session(s) were signed out.`,
+    actionUrl: '/security',
   });
 
   return {
     changed: true,
     token: rawNewToken,
-    sessionId: rotatedSession.id,
+    sessionId: result.freshSession.id,
     expiresAt,
+    revokedSessionsCount: result.revokedOthersCount,
   };
 }
 
@@ -668,29 +1041,109 @@ export async function listUserSessions(userId: bigint, currentSessionId: bigint)
     orderBy: { lastActiveAt: 'desc' },
     select: {
       id: true,
+      deviceName: true,
+      deviceType: true,
+      deviceVendor: true,
+      deviceModel: true,
+      osName: true,
+      osVersion: true,
+      browserName: true,
+      browserVersion: true,
       ipAddress: true,
+      approxLocation: true,
       userAgent: true,
       lastActiveAt: true,
       expiresAt: true,
+      revokedAt: true,
+      revocationReason: true,
       createdAt: true,
     },
   });
 
-  return sessions.map((s) => ({
-    ...s,
-    isCurrent: s.id === currentSessionId,
-  }));
+  return sessions.map((s) => serializeSessionSummary(s, currentSessionId, now));
+}
+
+export async function renameUserSession(
+  userId: bigint,
+  targetSessionId: bigint,
+  currentSessionId: bigint,
+  deviceName: string | null,
+  meta?: { ipAddress?: string | null; userAgent?: string | null }
+) {
+  const prisma = getPrismaClient();
+  const cleanedName = deviceName?.trim() || null;
+
+  const existing = await prisma.userSession.findUnique({
+    where: { id: targetSessionId },
+    select: {
+      id: true,
+      userId: true,
+      deviceName: true,
+      revokedAt: true,
+      expiresAt: true,
+    },
+  });
+
+  if (
+    !existing ||
+    existing.userId !== userId ||
+    existing.revokedAt !== null ||
+    existing.expiresAt.getTime() <= Date.now()
+  ) {
+    throw new NotFoundError('Active session not found.');
+  }
+
+  const updated = await prisma.userSession.update({
+    where: { id: targetSessionId },
+    data: { deviceName: cleanedName },
+    select: {
+      id: true,
+      deviceName: true,
+      deviceType: true,
+      deviceVendor: true,
+      deviceModel: true,
+      osName: true,
+      osVersion: true,
+      browserName: true,
+      browserVersion: true,
+      ipAddress: true,
+      approxLocation: true,
+      userAgent: true,
+      lastActiveAt: true,
+      expiresAt: true,
+      revokedAt: true,
+      revocationReason: true,
+      createdAt: true,
+    },
+  });
+
+  await prisma.auditLog.create({
+    data: {
+      workspaceId: null,
+      userId,
+      action: 'DEVICE_RENAMED',
+      entityType: 'UserSession',
+      entityId: targetSessionId.toString(),
+      ipAddress: meta?.ipAddress ?? null,
+      userAgent: meta?.userAgent ?? null,
+      beforeJson: { deviceName: existing.deviceName ?? null },
+      afterJson: { deviceName: cleanedName },
+    },
+  });
+
+  return serializeSessionSummary(updated, currentSessionId);
 }
 
 export async function revokeUserSession(
   userId: bigint,
   targetSessionId: bigint,
-  currentSessionId: bigint
+  currentSessionId: bigint,
+  meta?: { ipAddress?: string | null; userAgent?: string | null }
 ) {
   const prisma = getPrismaClient();
   const updated = await prisma.userSession.updateMany({
     where: { id: targetSessionId, userId, revokedAt: null },
-    data: { revokedAt: new Date() },
+    data: { revokedAt: new Date(), revocationReason: 'USER_REVOKED' },
   });
   if (updated.count === 0) {
     throw new NotFoundError('Active session not found.');
@@ -698,11 +1151,26 @@ export async function revokeUserSession(
 
   await prisma.auditLog.create({
     data: {
+      workspaceId: null,
       userId,
-      action: 'AUTH_SESSION_REVOKED',
+      action: 'SESSION_REVOKED',
       entityType: 'UserSession',
       entityId: targetSessionId.toString(),
+      ipAddress: meta?.ipAddress ?? null,
+      userAgent: meta?.userAgent ?? null,
+      afterJson: {
+        revokedSessionId: targetSessionId.toString(),
+        revokedCurrentSession: targetSessionId === currentSessionId,
+      },
     },
+  });
+
+  await emitSecurityNotification(prisma, {
+    userId,
+    type: 'SECURITY_SESSION_REVOKED',
+    title: 'Device session revoked',
+    message: 'A signed-in device session was revoked from your account security settings.',
+    actionUrl: '/security',
   });
 
   return {
@@ -712,7 +1180,11 @@ export async function revokeUserSession(
   };
 }
 
-export async function revokeOtherUserSessions(userId: bigint, currentSessionId: bigint) {
+export async function revokeOtherUserSessions(
+  userId: bigint,
+  currentSessionId: bigint,
+  meta?: { ipAddress?: string | null; userAgent?: string | null }
+) {
   const prisma = getPrismaClient();
   const res = await prisma.userSession.updateMany({
     where: {
@@ -720,20 +1192,115 @@ export async function revokeOtherUserSessions(userId: bigint, currentSessionId: 
       revokedAt: null,
       id: { not: currentSessionId },
     },
-    data: { revokedAt: new Date() },
+    data: { revokedAt: new Date(), revocationReason: 'REVOKE_ALL_OTHERS' },
   });
 
   await prisma.auditLog.create({
     data: {
+      workspaceId: null,
       userId,
-      action: 'AUTH_OTHER_SESSIONS_REVOKED',
+      action: 'ALL_OTHER_SESSIONS_REVOKED',
       entityType: 'User',
       entityId: userId.toString(),
+      ipAddress: meta?.ipAddress ?? null,
+      userAgent: meta?.userAgent ?? null,
       afterJson: { revokedCount: res.count },
     },
   });
 
+  if (res.count > 0) {
+    await emitSecurityNotification(prisma, {
+      userId,
+      type: 'SECURITY_SESSION_REVOKED',
+      title: 'Signed out of all other devices',
+      message: `${res.count} other active device session(s) were revoked. Your current session remains active.`,
+      actionUrl: '/security',
+    });
+  }
+
   return { revokedCount: res.count };
+}
+
+export async function listUserLoginHistory(
+  userId: bigint,
+  currentSessionId: bigint,
+  limit = 50
+) {
+  const prisma = getPrismaClient();
+  const now = new Date();
+  const safeLimit = Math.min(Math.max(limit, 1), 100);
+  const rows = await prisma.userSession.findMany({
+    where: { userId },
+    orderBy: { createdAt: 'desc' },
+    take: safeLimit,
+    select: {
+      id: true,
+      deviceName: true,
+      deviceType: true,
+      deviceVendor: true,
+      deviceModel: true,
+      osName: true,
+      osVersion: true,
+      browserName: true,
+      browserVersion: true,
+      ipAddress: true,
+      approxLocation: true,
+      userAgent: true,
+      lastActiveAt: true,
+      expiresAt: true,
+      revokedAt: true,
+      revocationReason: true,
+      createdAt: true,
+    },
+  });
+
+  return rows.map((row) => serializeSessionSummary(row, currentSessionId, now));
+}
+
+export async function listUserSecurityAuditEvents(
+  userId: bigint,
+  filters?: { action?: string; search?: string; limit?: number }
+) {
+  const prisma = getPrismaClient();
+  const safeLimit = Math.min(Math.max(filters?.limit ?? 100, 1), 250);
+  const allowedActions = ACCOUNT_SECURITY_AUDIT_ACTIONS as readonly string[];
+  const requestedAction =
+    filters?.action && filters.action !== 'ALL' && allowedActions.includes(filters.action)
+      ? filters.action
+      : null;
+
+  const rows = await prisma.auditLog.findMany({
+    where: {
+      userId,
+      workspaceId: null,
+      action: requestedAction ? requestedAction : { in: [...allowedActions] },
+    },
+    orderBy: { createdAt: 'desc' },
+    take: safeLimit,
+  });
+
+  const q = filters?.search?.trim().toLowerCase() ?? '';
+  return rows
+    .map((row) => ({
+      id: row.id.toString(),
+      action: row.action,
+      entityType: row.entityType,
+      entityId: row.entityId,
+      ipAddress: maskIpAddress(row.ipAddress),
+      userAgent: row.userAgent ?? null,
+      before: sanitizeAuditMetadata(row.beforeJson),
+      after: sanitizeAuditMetadata(row.afterJson),
+      createdAt: row.createdAt.toISOString(),
+    }))
+    .filter((entry) => {
+      if (!q) return true;
+      return (
+        entry.action.toLowerCase().includes(q) ||
+        entry.entityType.toLowerCase().includes(q) ||
+        (entry.ipAddress ?? '').toLowerCase().includes(q) ||
+        JSON.stringify(entry.after ?? {}).toLowerCase().includes(q)
+      );
+    });
 }
 
 // ============================================================================
@@ -750,6 +1317,11 @@ export async function getUserProfile(userId: bigint) {
       isActive: true,
       defaultWorkspaceId: true,
       emailVerifiedAt: true,
+      phoneVerifiedAt: true,
+      pendingEmail: true,
+      lastLoginAt: true,
+      twoFactorEnabled: true,
+      twoFactorVerifiedAt: true,
       createdAt: true,
       profile: true,
     },
